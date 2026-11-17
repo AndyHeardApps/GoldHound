@@ -43,8 +43,11 @@ local function AddLines(tooltip, link)
   local rate, rateSource = ns.Pricing.Rate(key)
   local craft = ns.Analysis.CraftCostFor(itemID)
   local vendorBuy = ns.db.vendorBuy[itemID]
-  local de = nil
-  if ns.Chars.HasProfession("Enchanting") then de = ns.Pricing.GetDisenchantValue(itemID) end
+  local de, deMissing = nil, false
+  if ns.Chars.HasProfession("Enchanting") then
+    local _
+    de, _, deMissing = ns.Pricing.GetDisenchantValue(itemID)
+  end
   if not (entry or market or craft or vendorBuy or de) then return end
 
   tooltip:AddLine(" ")
@@ -78,7 +81,8 @@ local function AddLines(tooltip, link)
     end
     if de and de > 0 then
       local better = market and de > market
-      Line(tooltip, "Disenchant value", ns.Money(de) .. (better and (GREEN .. " (more than selling)" .. R) or ""))
+      Line(tooltip, "Disenchant value", ns.Money(de) .. (better and (GREEN .. " (more than selling)" .. R) or "")
+        .. (deMissing and (ORANGE .. " (at least: some material prices unknown)" .. R) or ""))
     end
   end
 end
