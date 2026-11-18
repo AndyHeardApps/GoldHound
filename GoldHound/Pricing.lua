@@ -125,11 +125,21 @@ function Pricing.IsMine(owner)
   if not ownNames then
     ownNames = {}
     if ns.charName then ownNames[ns.charName] = true end
+    -- Forever full names are "First Last"; a seller may also be written "First-Last".
+    local function Add(name) ownNames[name] = true; ownNames[(name:gsub(" ", "-"))] = true end
+    if ns.charName then Add(ns.charName) end
     for _, rec in pairs(ns.db and ns.db.chars or {}) do
-      if rec.realm == ns.realmName and rec.name then ownNames[rec.name] = true end
+      if rec.realm == ns.realmName and rec.name then Add(rec.name) end
     end
   end
-  return ownNames[owner] or ownNames[owner:match("^[^-]+") or owner] or false
+  local mine = ownNames[owner]
+  if mine == nil then
+    -- Remember the answer for "Name-Realm" spellings too, so the pattern
+    -- match runs once per seller rather than once per listing.
+    mine = ownNames[owner:match("^[^-]+") or owner] or false
+    ownNames[owner] = mine
+  end
+  return mine
 end
 
 -- What it costs right now to buy `qty` units (default 1), from the cheapest
@@ -270,6 +280,126 @@ function Pricing.Rate(key)
   local own = Pricing.OwnSaleRate(ns.ItemIDFromKey(key))
   if own then return own, "yours" end
   return nil
+end
+
+-------------------------------------------------------------------------------
+-- What buyers actually pay. Listed prices include stock that never sells, so
+-- each scan with sales records the dearest unit price that sold (see
+-- InferSales). The proven price is the median of those over the last two
+-- weeks: the price a relist can expect to clear at, not the price people ask.
+-------------------------------------------------------------------------------
+local SALE_RECORDS, SALE_WINDOW = 20, 14 * 86400
+
+function Pricing.RecordSalePrice(s, unit, units, now)
+  s.p = s.p or {}
+  table.insert(s.p, { t = now, x = math.floor(unit + 0.5), c = units })
+  while #s.p > SALE_RECORDS do table.remove(s.p, 1) end
+end
+
+-- Median dearest-sold unit price and the number of scans it is based on, or
+-- nil when fewer than `minScans` (default 3) recent scans saw a sale. Cached
+-- per record list until a sale is recorded or the hour turns (records age out
+-- of the window), since this runs for every candidate listing.
+local provenCache = setmetatable({}, { __mode = "k" })
+
+function Pricing.ProvenPrice(key, minScans)
+  local s = ns.realm and ns.realm.sales[key]
+  local p = s and s.p
+  if not p then return nil, 0 end
+  local now = time()
+  local hour = math.floor(now / 3600)
+  local c = provenCache[p]
+  if not c or c.n ~= #p or c.last ~= p[#p] or c.hour ~= hour then
+    local cutoff, values = now - SALE_WINDOW, {}
+    for _, r in ipairs(p) do
+      if r.t >= cutoff then values[#values + 1] = r.x end
+    end
+    c = { n = #p, last = p[#p], hour = hour, count = #values, median = Median(values) }
+    provenCache[p] = c
+  end
+  if c.count < (minScans or 3) then return nil, c.count end
+  return c.median, c.count
+end
+
+-------------------------------------------------------------------------------
+-- Price trend. A floor below its recent median is either a dip that will
+-- recover or a market that is falling; only the first is worth buying into.
+-- The trend is the Theil-Sen slope of the floor over the stored history: the
+-- median of the slopes between every pair of points at least an hour apart.
+-- One-off dips and spikes barely move it, a steady decline does. Returned as
+-- a fraction of the median price per day (-0.05 = falling 5% a day), with the
+-- hours the history spans. Nil when the history covers under 12 hours.
+-------------------------------------------------------------------------------
+local trendCache = setmetatable({}, { __mode = "k" })
+local MIN_TREND_HOURS, MAX_TREND_DAYS, TREND_BUCKETS = 12, 7, 12
+
+function Pricing.Trend(key)
+  local e = Pricing.GetEntry(key)
+  if not e or not e.h then return nil end
+  local h = e.h
+  local n = #h
+  local c = trendCache[h]
+  if c and c.n == n and c.last == h[n] then return c.slope, c.hours end
+  local cutoff = (h[n] and h[n].t or time()) - MAX_TREND_DAYS * 86400
+  local first, last
+  for i = 1, n do
+    local p = h[i]
+    if p.t and p.t >= cutoff and (p.f or p.m or 0) > 0 then
+      first = first or p.t
+      last = p.t
+    end
+  end
+  local slope, hours = nil, first and (last - first) / 3600 or 0
+  if hours >= MIN_TREND_HOURS then
+    -- Points bunch up while auto-scanning, so they are first reduced to the
+    -- median floor of each of up to 12 equal time buckets. That keeps the
+    -- pairwise slopes to at most 66 and stops one busy hour dominating.
+    local span = last - first
+    local buckets = {}
+    for i = 1, n do
+      local p = h[i]
+      local f = p.f or p.m
+      if p.t and p.t >= cutoff and f and f > 0 then
+        local b = math.min(TREND_BUCKETS, math.floor((p.t - first) / span * TREND_BUCKETS) + 1)
+        local bucket = buckets[b]
+        if not bucket then bucket = { ts = 0, fs = {} }; buckets[b] = bucket end
+        bucket.ts = bucket.ts + p.t
+        bucket.fs[#bucket.fs + 1] = f
+      end
+    end
+    local ts, fs, all = {}, {}, {}
+    for b = 1, TREND_BUCKETS do
+      local bucket = buckets[b]
+      if bucket then
+        local count = #bucket.fs
+        ts[#ts + 1] = bucket.ts / count
+        local m = Median(bucket.fs)
+        fs[#fs + 1] = m
+        all[#all + 1] = m
+      end
+    end
+    if #ts >= 4 then
+      local slopes = {}
+      for i = 1, #ts - 1 do
+        for j = i + 1, #ts do
+          local dt = ts[j] - ts[i]
+          if dt >= 3600 then slopes[#slopes + 1] = (fs[j] - fs[i]) / dt * 86400 end
+        end
+      end
+      local level, perDay = Median(all), Median(slopes)
+      if perDay and level and level > 0 then slope = perDay / level end
+    end
+  end
+  trendCache[h] = { n = n, last = h[n], slope = slope, hours = hours }
+  return slope, hours
+end
+
+function Pricing.TrendText(slope)
+  if not slope then return "|cff9d9d9dnot enough history|r" end
+  local pct = slope * 100
+  if pct <= -0.5 then return ("|cffff6060falling %.1f%%/day|r"):format(-pct) end
+  if pct >= 0.5 then return ("|cff60ff60rising %.1f%%/day|r"):format(pct) end
+  return "steady"
 end
 
 function Pricing.RateText(rate)

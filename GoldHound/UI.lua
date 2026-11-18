@@ -97,10 +97,11 @@ local RESTOCK_COLUMNS = {
 
 local LEDGER_COLUMNS = {
   { label = "When", width = 110, text = function(r) return date("%d %b %H:%M", r.t) end, value = function(r) return r.t end },
-  { label = "Item", width = 360, text = function(r) return r.name end, value = function(r) return r.name or "" end },
-  { label = "Qty", width = 50, align = "RIGHT", text = function(r) return tostring(r.units or 1) end, value = function(r) return r.units or 1 end },
-  { label = "Gross", width = 96, align = "RIGHT", text = function(r) return Money(r.gross) end, value = function(r) return r.gross or 0 end },
-  { label = "Net", width = 96, align = "RIGHT", text = function(r) return ProfitText(r.net) end, value = function(r) return r.net or 0 end },
+  { label = "Item", width = 264, text = function(r) return r.name end, value = function(r) return r.name or "" end },
+  { label = "Qty", width = 50, align = "RIGHT", text = function(r) return r.units and tostring(r.units) or "?" end, value = function(r) return r.units or 1 end },
+  { label = "Gross", width = 96, align = "RIGHT", text = function(r) return r.gross and ((r.est and "~" or "") .. Money(r.gross)) or "?" end, value = function(r) return r.gross or 0 end },
+  { label = "Net", width = 96, align = "RIGHT", text = function(r) return r.net and ((r.est and "~" or "") .. ProfitText(r.net)) or "?" end, value = function(r) return r.net or 0 end },
+  { label = "Status", width = 96, text = function(r) return ns.Mail.StatusText(r) end, value = function(r) return r.state == "mail" and 1 or r.state == "sold" and 2 or 3 end },
   { label = "Character", width = 100, text = function(r) return r.char or "" end, value = function(r) return r.char or "" end },
 }
 
@@ -263,8 +264,22 @@ local TABS = {
     tooltip = CommonTooltip },
   { id = "ledger", label = "Ledger", columns = LEDGER_COLUMNS, sort = 1, chart = true, noRefresh = true,
     rows = function() return ns.realm and ns.realm.ledger.recent or {} end,
-    empty = "No sales recorded yet. Sales are recorded when you collect auction gold from the mailbox.",
-    tooltip = function(row, tt) tt:AddDoubleLine("Net after cut and deposit", ProfitText(row.net), 0.8, 0.8, 0.8, 1, 1, 1) end },
+    empty = "No sales recorded yet. A sale is recorded when it sells (from the sold message or your auctions at the auction house), and confirmed from its invoice in the mailbox.",
+    footer = function()
+      local net7, n7 = ns.Mail.NetForDays(7)
+      local net30 = ns.Mail.NetForDays(30)
+      return ("%s Sales last 7 days: %s (%d), 30 days: %s."):format(ns.Mail.PendingText(), ns.Money(net7), n7, ns.Money(net30))
+    end,
+    tooltip = function(row, tt)
+      local L = function(a, b) tt:AddDoubleLine(a, b, 0.8, 0.8, 0.8, 1, 1, 1) end
+      L("Status", ns.Mail.StatusText(row))
+      L("Net after cut and deposit", row.net and ((row.est and "~" or "") .. ProfitText(row.net)) or "unknown")
+      if row.buyer then L("Buyer", row.buyer) end
+      if row.collected then L("Collected", date("%d %b %H:%M", row.collected)) end
+      if row.est then tt:AddLine("~ estimated from the listing price less the auction house cut; the invoice in the mailbox gives the exact figure.", 0.8, 0.8, 0.8, true) end
+      if row.state == "sold" then tt:AddLine("The auction house mails the gold about an hour after the sale.", 0.8, 0.8, 0.8, true) end
+      if not row.net then tt:AddLine("Sold while this character's listings were not known (open the auction house once to record them). The amount appears when the invoice arrives.", 0.8, 0.8, 0.8, true) end
+    end },
   { id = "level", label = "Levelling", columns = LEVEL_COLUMNS, sort = nil, level = true,
     rows = function() return UI.LevelRows() end,
     empty = "Nothing to plan. Pick a character and profession above. Open that profession window once on the character so recipe colours are known, and scan the auction house for material prices.",
@@ -307,7 +322,9 @@ local SETTINGS = {
   { key = "floorDepth", label = "Floor depth (units)", kind = "number", hint = "A price counts as the market floor once this many units are available at or below it, so a lone cheap listing is skipped. Small markets use 5% of the units listed instead." },
   { key = "outlierRatio", label = "Low floor warning %", kind = "percent", hint = "A floor below this percentage of the typical price (the median floor over recent scans) is marked as unusually low." },
   { key = "resetDiscount", label = "Reset discount %", kind = "percent", hint = "Cheap listings must be this far below the price history to count as a reset." },
-  { key = "resetMaxDays", label = "Reset max days", kind = "number", hint = "A reset must be sellable within this many days when the sale rate is known." },
+  { key = "maxSellDays", label = "Max days to sell", kind = "number", hint = "A flip, reset or snipe must sell within this many days at the current sale rate, counting the cheaper stock other sellers have listed ahead of you." },
+  { key = "allowUnknownRate", label = "Allow unknown sale rate", kind = "toggle", hint = "Also suggest flips, resets and snipes for items whose sale rate is not known yet. Off by default: an item with no observed sales usually does not sell." },
+  { key = "maxDecline", label = "Reset max decline %/day", kind = "percent", hint = "A reset bets on the price recovering. When the price trend is falling faster than this a day, the low price is the new market, not a dip, and the reset is skipped." },
   { key = "ahCut", label = "Auction house cut %", kind = "percent", hint = "Taken off every sale estimate. 5 for a faction auction house." },
   { key = "restockMin", label = "Restock threshold", kind = "number", hint = "Warn when fewer units than this of something you sell are listed." },
   { key = "scanCooldown", label = "Scan cooldown (minutes)", kind = "minutes", hint = "Local wait between full scans. The server throttles at about 15." },
@@ -1260,7 +1277,8 @@ function UI.Refresh()
   local refreshed = ns.realm and ns.realm.lastRefresh and date("%d %b %H:%M", ns.realm.lastRefresh) or "never"
   local roi = (ns.settings.minRoi or 0) > 0 and (", min ROI %d%%"):format(ns.settings.minRoi * 100) or ""
   frame.footer:SetText(("%d rows. Last scan: %s. Crafts refreshed: %s. Gold: %s. Sales last 7 days: %s (%d), 30 days: %s. Min profit %s%s, flip discount %d%%, AH cut %d%%."):format(
-    #filtered, last, refreshed, ns.Money(ns.Budget()), ns.Money(net7), n7, ns.Money(net30), ns.Money(ns.settings.minProfit), roi, ns.settings.flipDiscount * 100, ns.settings.ahCut * 100))
+    #filtered, last, refreshed, ns.Money(ns.Budget()), ns.Money(net7), n7, ns.Money(net30), ns.Money(ns.settings.minProfit), roi, ns.settings.flipDiscount * 100, ns.settings.ahCut * 100)
+    .. (ns.Analysis.Busy() and " |cffffd100Updating...|r" or ""))
   UI.UpdateScanButton()
 end
 
@@ -1493,6 +1511,11 @@ ns.On("INVENTORY_UPDATED", function() if state.tab == "plan" then ns.Debounce("u
 ns.On("PLAN_CHANGED", function() if state.tab == "plan" then ns.Debounce("ui-refresh", 0.1, function() UI.Refresh() end) end end)
 ns.On("LISTING_BOUGHT", function() if state.tab == "plan" then ns.Debounce("ui-refresh", 1.0, function() UI.Refresh() end) end end)
 ns.On("AH_OPEN", function() if frame then UI.Refresh() end end)
+ns.On("LEDGER_UPDATED", function() if state.tab == "ledger" then ns.Debounce("ui-refresh", 0.2, function() UI.Refresh() end) end end)
+-- Keep "Arrives 14:05" and "Due now" current on the Ledger tab.
+C_Timer.NewTicker(30, function()
+  if frame and frame:IsShown() and state.tab == "ledger" then UI.Refresh() end
+end)
 ns.On("AH_CLOSED", function() if frame then UI.Refresh() end end)
 -- Secure buttons cannot be moved or hidden in combat; place them once it ends.
 ns.RegisterEvent("PLAYER_REGEN_ENABLED", function() if frame and frame:IsShown() then UI.Render() end end)

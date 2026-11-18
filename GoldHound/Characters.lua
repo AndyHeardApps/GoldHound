@@ -13,6 +13,7 @@ local function Record()
   local rec = ns.db.chars[ns.charKey] or {}
   ns.db.chars[ns.charKey] = rec
   rec.name = ns.charName
+  rec.surname = ns.hasSurnames or nil -- the name above includes the surname
   rec.realm = ns.realmName
   rec.realmKey = ns.realmKey
   rec.money = ns.Budget()
@@ -96,4 +97,20 @@ function Chars.Skill(charKey, profName)
   local rec = ns.db.chars[charKey]
   local p = rec and rec.professions and rec.professions[profName]
   return p and p.skill or 0
+end
+
+-- On clients with surnames: the character record for a name, and whether its
+-- full name is known yet (only once that character has logged in since
+-- GoldHound started reading surnames).
+function Chars.ByName(name)
+  if not ns.db or not name then return nil end
+  for key, rec in pairs(ns.db.chars) do
+    if rec.realm == ns.realmName and rec.name == name then return rec, key end
+  end
+end
+
+function Chars.FullNameKnown(name)
+  if not ns.hasSurnames then return true end
+  local rec = Chars.ByName(name)
+  return rec ~= nil and rec.surname == true
 end

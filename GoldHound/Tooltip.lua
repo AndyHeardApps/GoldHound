@@ -96,12 +96,12 @@ local function Hook()
         local ok, _, l = pcall(tooltip.GetItem, tooltip)
         if ok then link = l end
       end
-      if link then pcall(AddLines, tooltip, link) end
+      if link then pcall(ns.Perf.Run, "item tooltip", AddLines, tooltip, link) end
     end)
   elseif GameTooltip and GameTooltip.HookScript then
     GameTooltip:HookScript("OnTooltipSetItem", function(tooltip)
       local ok, _, link = pcall(tooltip.GetItem, tooltip)
-      if ok and link then pcall(AddLines, tooltip, link) end
+      if ok and link then pcall(ns.Perf.Run, "item tooltip", AddLines, tooltip, link) end
     end)
   end
 end

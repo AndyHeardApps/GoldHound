@@ -7,6 +7,7 @@ ns.Analysis = A
 
 local Pricing, Chars = nil, nil
 local cache = {}
+local Start -- defined with the background job below
 local buyable = setmetatable({}, { __mode = "k" }) -- see Buyable below
 
 A.Labels = {
@@ -14,10 +15,129 @@ A.Labels = {
   recipe = "Recipe", vendorflip = "Vendor buy", craft = "Craft", restock = "Restock",
 }
 
+-------------------------------------------------------------------------------
+-- Background computation. Working out every opportunity touches every listing
+-- on the auction house, which takes seconds on a busy realm, and doing it in
+-- one go froze the game each time anything changed (a scan, a refresh batch,
+-- bags, money, item data arriving). Instead each category is computed in a
+-- coroutine that runs for a few milliseconds per frame. While it runs, the
+-- window keeps showing the previous rows ("stale"), and ANALYSIS_DIRTY fires
+-- again when the new ones are ready.
+-------------------------------------------------------------------------------
+local BUDGET_MS = 8           -- work per frame
+local stale = {}              -- last complete rows per category, shown while recomputing
+local wanted = {}             -- categories asked for that no job is computing yet
+local job                     -- { co, names = { [name] = true }, current, dirty }
+local deadline = 0
+local driver = CreateFrame("Frame")
+local Compute = {}            -- category name -> function that computes and caches it
+
+local Clock = debugprofilestop or function() return os.clock() * 1000 end
+
+local function InJob()
+  return job ~= nil and coroutine.running() == job.co
+end
+
+-- Called inside long loops: hands the rest of the frame back to the game once
+-- this frame's budget is spent. Does nothing outside the background job.
+local function Step()
+  if job and Clock() > deadline and coroutine.running() == job.co then coroutine.yield() end
+end
+
+-- Iterates a table through a snapshot of its entries, so the table can change
+-- while the job is paused without breaking the loop. The loop body must call
+-- Step() itself: Lua 5.1 cannot yield from inside a for-loop iterator.
+local function Snapshot(t)
+  local keys, values, n = {}, {}, 0
+  for k, v in pairs(t or {}) do n = n + 1; keys[n] = k; values[n] = v end
+  local i = 0
+  return function()
+    i = i + 1
+    if i > n then return nil end
+    return keys[i], values[i]
+  end
+end
+
+local function ScanKeys() return Snapshot(ns.scan and ns.scan.byKey) end
+
+local function MoveToStale()
+  for k, v in pairs(cache) do stale[k] = v end
+  cache = {}
+end
+
+local function StopDriver()
+  driver:SetScript("OnUpdate", nil)
+end
+
+local function Drive()
+  if not job then StopDriver() return end
+  if ns.scan and ns.scan.wiped then
+    -- A new full scan has started; its listings are half-built. Drop the job
+    -- and keep the previous rows until SCAN_COMPLETE asks again.
+    job, wanted = nil, {}
+    StopDriver()
+    return
+  end
+  deadline = Clock() + BUDGET_MS
+  local ok, err = coroutine.resume(job.co)
+  if not ok then
+    geterrorhandler()(err)
+    -- Keep the last rows for the failed category so it is not retried every
+    -- frame, and hand the categories it never reached to the next job.
+    if job.current then cache[job.current] = stale[job.current] or {} end
+    for name in pairs(job.names) do
+      if not job.done[name] and name ~= job.current then wanted[name] = true end
+    end
+  end
+  if not ok or coroutine.status(job.co) == "dead" then
+    local dirty = job.dirty
+    job = nil
+    if dirty then MoveToStale() end -- data changed meanwhile: these rows are already old
+    if next(wanted) then
+      Start()
+    else
+      StopDriver()
+    end
+    ns.Fire("ANALYSIS_DIRTY")
+  end
+end
+
+Start = function()
+  local names = wanted
+  wanted = {}
+  buyable = setmetatable({}, { __mode = "k" })
+  local this = { names = names, done = {} }
+  job = this
+  this.co = coroutine.create(function()
+    for name in pairs(names) do
+      this.current = name
+      Compute[name]()
+      this.done[name] = true
+    end
+    this.current = nil
+  end)
+  driver:SetScript("OnUpdate", function() ns.Perf.Run("analysis job slice", Drive) end)
+end
+
+local function Schedule(name)
+  if ns.scan and ns.scan.wiped then return end
+  if job and job.names[name] and not job.dirty then return end -- already on its way
+  wanted[name] = true
+  if not job then Start() end
+end
+
+-- True while opportunities are being recomputed in the background.
+function A.Busy()
+  return job ~= nil
+end
+
 function A.Invalidate()
   if ns.scan and ns.scan.wiped then return end -- keep the last rows until the scan completes
-  cache = {}
-  buyable = setmetatable({}, { __mode = "k" })
+  if job then
+    job.dirty = true
+  else
+    MoveToStale()
+  end
   ns.Fire("ANALYSIS_DIRTY")
 end
 
@@ -29,13 +149,17 @@ ns.On("ITEM_INFO", function() ns.Debounce("analysis-items", 4, A.Invalidate) end
 
 local function S() return ns.settings end
 
--- Rows cached under `name`. While a full scan is reading auctions the listings
--- are half-built and unsorted; the previous rows (or none) are shown until the
--- scan has stored its prices and SCAN_COMPLETE recomputes them.
+-- Rows cached under `name`. Inside the background job this returns nil so the
+-- caller computes them; anywhere else a missing category is scheduled and the
+-- previous rows (or none) are returned meanwhile. While a full scan is reading
+-- auctions nothing is scheduled: the listings are half-built, so the previous
+-- rows stay until SCAN_COMPLETE asks again.
 local NONE = {}
 local function Cached(name)
+  if InJob() then return nil end
   if cache[name] then return cache[name] end
-  if ns.scan and ns.scan.wiped then return NONE end
+  Schedule(name)
+  return stale[name] or NONE
 end
 
 -- A suggestion must clear both the flat minimum profit and the minimum return
@@ -53,7 +177,7 @@ local function Finish(t)
   t.catLabel = A.Labels[t.cat] or t.cat
   if t.cost and t.cost > 0 and t.profit then t.roi = t.profit / t.cost end
   if t.key and not t.rate then t.rate, t.rateSource = Pricing.Rate(t.key) end
-  t.days = Pricing.DaysToSell(t.rate, t.sellQty or t.qty or 1)
+  if t.days == nil then t.days = Pricing.DaysToSell(t.rate, t.sellQty or t.qty or 1) end
   if t.t == nil and t.key then -- when the prices behind this row were seen
     local agg = ns.scan and ns.scan.byKey and ns.scan.byKey[t.key]
     if agg then t.t, t.refreshed = agg.t, agg.refreshed end
@@ -117,17 +241,89 @@ local function CompetitionLines(agg, fromUnit, toUnit)
   return b.units[last] - b.units[first - 1], last - first + 1, b.unit[first], b.gold[last] - b.gold[first - 1]
 end
 
+-------------------------------------------------------------------------------
+-- Resale outlook, shared by flips, resets and snipes. Anything bought to sell
+-- again has to clear three questions before it is suggested:
+--  * Does it sell at all? The sale rate must be known (unless the "Allow
+--    unknown sale rate" setting is on) and above zero.
+--  * At what price? Never more than the proven price, the price buyers have
+--    actually been paying (Pricing.ProvenPrice), since listed prices include
+--    stock that sits unsold.
+--  * How soon? Units listed under that price sell before yours, so days to
+--    sell counts them too, and must be within "Max days to sell". When the
+--    price is falling, the resale price is projected forward to when the
+--    average unit would sell.
+-- `base` is the market value to start from; `aheadFn(price)` returns the units
+-- other sellers have listed below `price`. Returns nil when the item would not
+-- realistically sell, else a table describing the outlook.
+-------------------------------------------------------------------------------
+local function Outlook(key, base, qty, aheadFn)
+  local s = S()
+  local rate, rateSource = Pricing.Rate(key)
+  if rate == nil and not s.allowUnknownRate then return nil, "unknown sale rate" end
+  if rate and rate <= 0 then return nil, "no sales seen" end
+  local proven, provenScans = Pricing.ProvenPrice(key)
+  local price = base
+  if proven and proven < price then price = proven end
+  local ahead = aheadFn and aheadFn(price) or 0
+  local days = rate and (qty + ahead) / rate
+  local maxDays = s.maxSellDays or 7
+  if days and days > maxDays then return nil, "too slow" end
+  local slope = Pricing.Trend(key)
+  local resale = price
+  if slope and slope < 0 then
+    -- When the average unit of yours sells: after the queue, halfway through your own.
+    local when = rate and (ahead + qty / 2) / rate or maxDays / 2
+    resale = price * math.max(0.5, 1 + slope * when)
+  end
+  return {
+    resale = resale, price = price, base = base, proven = proven, provenScans = provenScans,
+    slope = slope, rate = rate, rateSource = rateSource, days = days, ahead = ahead,
+  }
+end
+
+local function OutlookLines(o, lines)
+  if o.proven then
+    table.insert(lines, { ("Proven sale price (%d scans)"):format(o.provenScans), ns.Money(o.proven) .. " each" })
+  else
+    table.insert(lines, { "Proven sale price", "|cff9d9d9dnot enough sales seen|r" })
+  end
+  table.insert(lines, { "Price trend", Pricing.TrendText(o.slope) })
+  if o.resale < o.price then
+    table.insert(lines, { "Expected resale (trend applied)", ns.Money(o.resale) .. " each" })
+  end
+  table.insert(lines, { "Listed below that by others", ("%d units"):format(o.ahead or 0) })
+  if not o.rate then
+    table.insert(lines, { "Sale rate", "|cffff9900unknown: may not sell|r" })
+  end
+end
+
+local function ApplyOutlook(t, o)
+  t.rate, t.rateSource, t.days = o.rate, o.rateSource, o.days
+  return t
+end
+
+-- The price to measure discounts against: market, but never above what buyers
+-- have been paying.
+local function Reference(key, market)
+  local proven = Pricing.ProvenPrice(key)
+  if proven and proven < market then return proven, true end
+  return market, false
+end
+
 function A.Flips()
   local cached = Cached("flips")
   if cached then return cached end
   Pricing = ns.Pricing
   local rows, s = {}, S()
   local budget = ns.Budget()
-  for key, agg in pairs(ns.scan.byKey or {}) do
+  for key, agg in ScanKeys() do
+    Step()
     if ns.IsCommodityKey(key) then
       local market, source = Pricing.GetMarket(key)
       if market and market > 0 and Pricing.HasEvidence(key) then
-        local threshold = market * (1 - s.flipDiscount)
+        local ref = Reference(key, market)
+        local threshold = ref * (1 - s.flipDiscount)
         local cost, qty, n = 0, 0, 0
         for _, l in ipairs(agg.listings) do
           if l.buyout > 0 and not Pricing.IsMine(l.owner) then
@@ -138,8 +334,9 @@ function A.Flips()
             end
           end
         end
-        if qty > 0 then
-          local resale = market * qty * (1 - s.ahCut)
+        local o = qty > 0 and Outlook(key, market, qty, function(price) return (CompetitionLines(agg, threshold, price)) end)
+        if o then
+          local resale = o.resale * qty * (1 - s.ahCut)
           local profit = resale - cost
           if A.Passes(profit, cost) then
             local first = agg.listings[1]
@@ -148,11 +345,12 @@ function A.Flips()
             local clearCost = cost + compGold
             local lines = {
               { "Market value (" .. source .. ")", ns.Money(market) .. " each" },
-              { ("Buy all %d listings under"):format(n), ns.Money(threshold) .. " each" },
-              { "Average buy price", ns.Money(cost / qty) .. " each" },
-              { "Resale after cut", ns.Money(resale) },
-              { "Your gold", ns.Money(budget) .. (cost > budget and " |cffff4444(not enough)|r" or "") },
             }
+            OutlookLines(o, lines)
+            table.insert(lines, { ("Buy all %d listings under"):format(n), ns.Money(threshold) .. " each" })
+            table.insert(lines, { "Average buy price", ns.Money(cost / qty) .. " each" })
+            table.insert(lines, { "Resale after cut", ns.Money(resale) })
+            table.insert(lines, { "Your gold", ns.Money(budget) .. (cost > budget and " |cffff4444(not enough)|r" or "") })
             if compUnits > 0 then
               table.insert(lines, { "Also under market", ("%d units in %d listings from %s"):format(compUnits, compListings, ns.Money(compLow)) })
               table.insert(lines, { "To clear everything under market", ns.Money(clearCost) })
@@ -160,40 +358,46 @@ function A.Flips()
               table.insert(lines, { "Also under market", "nothing" })
             end
             local maxUnit = threshold
-            table.insert(rows, Finish({
+            table.insert(rows, Finish(ApplyOutlook({
               cat = "flip", key = key, itemID = itemID, link = first.link, name = first.name, icon = first.icon,
-              qty = qty, cost = cost, revenue = resale, profit = profit, market = market, overBudget = cost > budget,
+              qty = qty, cost = cost, revenue = resale, profit = profit, market = o.resale, overBudget = cost > budget,
               competition = compUnits, clearCost = clearCost,
               action = { label = "Buy all", fn = function()
                 ns.Buy.Commodity(itemID, qty, maxUnit, first.name, { expectedUnit = cost / qty, baseProfit = profit, profitAt = function(_, total) return resale - total end })
               end },
               lines = lines,
-            }))
+            }, o)))
           end
         end
       end
     else
       for _, l in ipairs(agg.listings) do
+        Step()
         if l.buyout > 0 and not Pricing.IsMine(l.owner) then
           local market, source = Pricing.GetMarket(key, l)
           if market and market > 0 and Pricing.HasEvidence(key, l) then
-            local resale = market * l.count * (1 - s.ahCut)
-            local profit = resale - l.buyout
-            if l.unit <= market * (1 - s.flipDiscount) and A.Passes(profit, l.buyout) then
-              local compUnits, compListings = CompetitionLines(agg, l.unit, market)
-              local t = Finish({
-                cat = "flip", key = key, itemID = l.itemID, link = l.link, name = l.name, icon = l.icon,
-                qty = l.count, cost = l.buyout, revenue = resale, profit = profit, market = market, listing = l,
-                competition = compUnits, overBudget = l.buyout > budget,
-                action = { label = "Buy", fn = function() ns.Buy.Listing(l, { baseProfit = profit, profitAt = function(_, total) return resale - total end }) end },
-                lines = {
-                  { "Market value (" .. source .. ")", ns.Money(market) .. " each" },
-                  { "Resale after cut", ns.Money(resale) },
-                  { "Others listed under market", compListings > 0 and ("%d listings (%d units)"):format(compListings, compUnits) or "none" },
-                },
-              })
-              ItemLines(t, l)
-              table.insert(rows, t)
+            local ref = Reference(key, market)
+            local o = l.unit <= ref * (1 - s.flipDiscount)
+              and Outlook(key, market, l.count, function(price) return (CompetitionLines(agg, l.unit, price)) end)
+            if o then
+              local resale = o.resale * l.count * (1 - s.ahCut)
+              local profit = resale - l.buyout
+              if A.Passes(profit, l.buyout) then
+                local compUnits, compListings = CompetitionLines(agg, l.unit, market)
+                local lines = { { "Market value (" .. source .. ")", ns.Money(market) .. " each" } }
+                OutlookLines(o, lines)
+                table.insert(lines, { "Resale after cut", ns.Money(resale) })
+                table.insert(lines, { "Others listed under market", compListings > 0 and ("%d listings (%d units)"):format(compListings, compUnits) or "none" })
+                local t = Finish(ApplyOutlook({
+                  cat = "flip", key = key, itemID = l.itemID, link = l.link, name = l.name, icon = l.icon,
+                  qty = l.count, cost = l.buyout, revenue = resale, profit = profit, market = o.resale, listing = l,
+                  competition = compUnits, overBudget = l.buyout > budget,
+                  action = { label = "Buy", fn = function() ns.Buy.Listing(l, { baseProfit = profit, profitAt = function(_, total) return resale - total end }) end },
+                  lines = lines,
+                }, o))
+                ItemLines(t, l)
+                table.insert(rows, t)
+              end
             end
           end
         end
@@ -206,59 +410,89 @@ function A.Flips()
 end
 
 -------------------------------------------------------------------------------
--- Price resets: buy every listing that would undercut the historical price,
--- not only the deeply discounted ones, so the relist actually holds.
+-- Price resets: buy every listing that would undercut the relist price, not
+-- only the deeply discounted ones, so the relist actually holds. A reset bets
+-- on the price coming back, so a market that is steadily falling (see
+-- Pricing.Trend) is not one: the low floor is the new price. The relist price
+-- is the history median, capped at the proven sale price and projected along
+-- any milder decline.
 -------------------------------------------------------------------------------
+-- Buyable listings under `price`: their cost, units and count, the part at or
+-- under `cheap`, and your own units under `price` (which sell before a relist).
+local function CollectUnder(agg, price, cheap)
+  local cost, qty, n, cheapCost, cheapQty, own = 0, 0, 0, 0, 0, 0
+  for _, l in ipairs(agg.listings) do
+    if l.buyout > 0 then
+      if l.unit >= price then break end
+      if Pricing.IsMine(l.owner) then
+        own = own + l.count
+      else
+        cost, qty, n = cost + l.buyout, qty + l.count, n + 1
+        if l.unit <= cheap then cheapCost, cheapQty = cheapCost + l.buyout, cheapQty + l.count end
+      end
+    end
+  end
+  return cost, qty, n, cheapCost, cheapQty, own
+end
+
 function A.Resets()
   local cached = Cached("resets")
   if cached then return cached end
   Pricing = ns.Pricing
   local rows, s = {}, S()
   local budget = ns.Budget()
-  for key, agg in pairs(ns.scan.byKey or {}) do
+  for key, agg in ScanKeys() do
+    Step()
     if ns.IsCommodityKey(key) then
       local median, scans = Pricing.HistoryMedian(key, 3)
+      -- Cheap test first: is anything buyable deeply under the median at all?
+      local cheapest
       if median and median > 0 then
-        local relist = median
-        local cost, qty, n, cheapCost, cheapQty = 0, 0, 0, 0, 0
-        local threshold = median * (1 - s.resetDiscount)
         for _, l in ipairs(agg.listings) do
-          if l.buyout > 0 and not Pricing.IsMine(l.owner) then
-            if l.unit < relist then
-              cost, qty, n = cost + l.buyout, qty + l.count, n + 1
-              if l.unit <= threshold then cheapCost, cheapQty = cheapCost + l.buyout, cheapQty + l.count end
-            else
-              break
-            end
-          end
+          if l.buyout > 0 and not Pricing.IsMine(l.owner) then cheapest = l.unit break end
         end
-        if qty > 0 and cheapQty > 0 then
-          local avg = cost / qty
-          local deposit = Pricing.DepositEstimate(agg.itemID, qty)
-          local revenue = qty * relist * (1 - s.ahCut) - deposit
-          local profit = revenue - cost
-          local rate = Pricing.Rate(key)
-          local days = Pricing.DaysToSell(rate, qty)
-          if avg <= threshold and A.Passes(profit, cost) and cost <= budget and (not days or days <= s.resetMaxDays) then
-            local first = agg.listings[1]
-            local itemID = agg.itemID
-            local maxUnit = relist
-            table.insert(rows, Finish({
-              cat = "reset", key = key, itemID = itemID, link = first.link, name = first.name, icon = first.icon,
-              qty = qty, cost = cost, revenue = revenue, profit = profit, market = median,
-              action = { label = "Buy all", fn = function()
-                ns.Buy.Commodity(itemID, qty, maxUnit, first.name, { expectedUnit = avg, baseProfit = profit, profitAt = function(_, total) return revenue - total end })
-              end },
-              lines = {
+      end
+      if cheapest and cheapest <= median * (1 - s.resetDiscount) then
+        local slope = Pricing.Trend(key)
+        if not slope or slope >= -(s.maxDecline or 0.03) then
+          local relist = Reference(key, median)
+          local cost, qty, n, cheapCost, cheapQty, own = CollectUnder(agg, relist, relist * (1 - s.resetDiscount))
+          local o = qty > 0 and cheapQty > 0 and Outlook(key, relist, qty, function() return own end)
+          if o and o.resale < relist then
+            -- Falling gently: only buy what still undercuts the projected relist.
+            relist = o.resale
+            cost, qty, n, cheapCost, cheapQty, own = CollectUnder(agg, relist, relist * (1 - s.resetDiscount))
+            if qty == 0 or cheapQty == 0 then o = nil end
+          end
+          if o then
+            local threshold = relist * (1 - s.resetDiscount)
+            local avg = cost / qty
+            local deposit = Pricing.DepositEstimate(agg.itemID, qty)
+            local revenue = qty * relist * (1 - s.ahCut) - deposit
+            local profit = revenue - cost
+            if avg <= threshold and A.Passes(profit, cost) and cost <= budget then
+              local first = agg.listings[1]
+              local itemID = agg.itemID
+              local maxUnit = relist
+              local lines = {
                 { ("Price history median (last %d scans)"):format(math.min(scans, 10)), ns.Money(median) .. " each" },
-                { ("Buy all %d listings under"):format(n), ns.Money(relist) .. " each" },
-                { "Of which deeply discounted", ("%d units for %s"):format(cheapQty, ns.Money(cheapCost)) },
-                { "Average buy price", ns.Money(avg) .. " each" },
-                { "Relist at", ns.Money(relist) .. " each" },
-                { "Estimated deposit", ns.Money(deposit) },
-                { "Your gold", ns.Money(budget) },
-              },
-            }))
+              }
+              OutlookLines(o, lines)
+              table.insert(lines, { ("Buy all %d listings under"):format(n), ns.Money(relist) .. " each" })
+              table.insert(lines, { "Of which deeply discounted", ("%d units for %s"):format(cheapQty, ns.Money(cheapCost)) })
+              table.insert(lines, { "Average buy price", ns.Money(avg) .. " each" })
+              table.insert(lines, { "Relist at", ns.Money(relist) .. " each" })
+              table.insert(lines, { "Estimated deposit", ns.Money(deposit) })
+              table.insert(lines, { "Your gold", ns.Money(budget) })
+              table.insert(rows, Finish(ApplyOutlook({
+                cat = "reset", key = key, itemID = itemID, link = first.link, name = first.name, icon = first.icon,
+                qty = qty, cost = cost, revenue = revenue, profit = profit, market = relist,
+                action = { label = "Buy all", fn = function()
+                  ns.Buy.Commodity(itemID, qty, maxUnit, first.name, { expectedUnit = avg, baseProfit = profit, profitAt = function(_, total) return revenue - total end })
+                end },
+                lines = lines,
+              }, o)))
+            end
           end
         end
       end
@@ -274,36 +508,51 @@ end
 -------------------------------------------------------------------------------
 function A.Snipes()
   local cached = Cached("snipes")
-  -- Short auctions end within minutes, so these rows expire on their own.
-  if cached and (cached == NONE or ns.scan.wiped or time() - (cache.snipesAt or 0) < 60) then return cached end
+  if cached then
+    -- Short auctions end within minutes, so these rows expire on their own:
+    -- after a minute they are recomputed in the background.
+    if cached == cache.snipes and time() - (cache.snipesAt or 0) >= 60 then
+      stale.snipes, cache.snipes = cached, nil
+      Schedule("snipes")
+    end
+    return cached
+  end
   Pricing = ns.Pricing
   local rows, s = {}, S()
   -- A "Short" auction has under this long left when seen; from older data it
   -- has already ended.
   local shortLife, now = ns.BandMinSeconds(1), time()
-  for key, agg in pairs(ns.scan.byKey or {}) do
+  for key, agg in ScanKeys() do
+    Step()
     local fresh = agg.t and now - agg.t < shortLife
     for _, l in ipairs(fresh and agg.listings or NONE) do
       if l.timeLeft == 0 and not Pricing.IsMine(l.owner) and (l.minBid or 0) > 0 then
         local required = (l.bidAmount > 0) and (l.bidAmount + math.max(l.minIncrement, 1)) or l.minBid
         local market, source = Pricing.GetMarket(key, l)
         if market and market > 0 and Pricing.HasEvidence(key, l) then
-          local resale = market * l.count * (1 - s.ahCut)
-          local profit = resale - required
-          if required <= market * l.count * (1 - s.flipDiscount) and A.Passes(profit, required) then
-            local t = Finish({
-              cat = "snipe", key = key, itemID = l.itemID, link = l.link, name = l.name, icon = l.icon,
-              qty = l.count, cost = required, revenue = resale, profit = profit, market = market, listing = l,
-              action = { label = "Bid", fn = function() ns.Buy.Bid(l, required) end },
-              lines = {
-                { "Market value (" .. source .. ")", ns.Money(market) .. " each" },
-                { "Current bid", l.bidAmount > 0 and ns.Money(l.bidAmount) or "none" },
-                { "Bid needed", ns.Money(required) },
-                { "Buyout", l.buyout > 0 and ns.Money(l.buyout) or "none" },
-                { "Note", "Ends soon; you must stay logged in to collect from the mailbox." },
-              },
-            })
-            table.insert(rows, t)
+          local ref = Reference(key, market)
+          local o = required <= ref * l.count * (1 - s.flipDiscount) and Outlook(key, market, l.count, function(price)
+            local units = CompetitionLines(agg, -1, price)
+            if l.buyout > 0 and l.unit < price then units = units - l.count end
+            return math.max(0, units)
+          end)
+          if o then
+            local resale = o.resale * l.count * (1 - s.ahCut)
+            local profit = resale - required
+            if A.Passes(profit, required) then
+              local lines = { { "Market value (" .. source .. ")", ns.Money(market) .. " each" } }
+              OutlookLines(o, lines)
+              table.insert(lines, { "Current bid", l.bidAmount > 0 and ns.Money(l.bidAmount) or "none" })
+              table.insert(lines, { "Bid needed", ns.Money(required) })
+              table.insert(lines, { "Buyout", l.buyout > 0 and ns.Money(l.buyout) or "none" })
+              table.insert(lines, { "Note", "Ends soon; you must stay logged in to collect from the mailbox." })
+              table.insert(rows, Finish(ApplyOutlook({
+                cat = "snipe", key = key, itemID = l.itemID, link = l.link, name = l.name, icon = l.icon,
+                qty = l.count, cost = required, revenue = resale, profit = profit, market = o.resale, listing = l,
+                action = { label = "Bid", fn = function() ns.Buy.Bid(l, required) end },
+                lines = lines,
+              }, o)))
+            end
           end
         end
       end
@@ -333,7 +582,8 @@ function A.Arbitrage()
     end
     return c.value, c.parts, c.missing
   end
-  for key, agg in pairs(ns.scan.byKey or {}) do
+  for key, agg in ScanKeys() do
+    Step()
     local info = ns.ItemInfo(agg.itemID)
     local commodity = ns.IsCommodityKey(key)
     -- Commodities: buying takes the cheapest units on the market, not a
@@ -484,7 +734,8 @@ function A.Recipes()
   for _, r in pairs(ns.db.recipes or {}) do
     if r.prof and r.name then known[r.prof .. "\0" .. r.name] = true end
   end
-  for key, agg in pairs(ns.scan.byKey or {}) do
+  for key, agg in ScanKeys() do
+    Step()
     local _, _, _, _, _, classID = C_Item.GetItemInfoInstant(agg.itemID)
     if classID == ns.Data.CLASS_RECIPE then
       for _, l in ipairs(agg.listings) do
@@ -534,7 +785,8 @@ function A.VendorFlips()
   if cached then return cached end
   Pricing = ns.Pricing
   local rows, s = {}, S()
-  for itemID, price in pairs(ns.db.vendorBuy or {}) do
+  for itemID, price in Snapshot(ns.db.vendorBuy) do
+    Step()
     local meta = ns.db.vendorInfo[itemID]
     if meta and (meta.limited or meta.classID == ns.Data.CLASS_RECIPE) then
       local key = ns.KeyFor(itemID, 0)
@@ -578,7 +830,8 @@ function A.Crafts()
   if cached then return cached end
   Pricing, Chars = ns.Pricing, ns.Chars
   local rows, s = {}, S()
-  for recipeID, r in pairs(ns.db.recipes or {}) do
+  for recipeID, r in Snapshot(ns.db.recipes) do
+    Step()
     if r.out and r.complete then
       local who = Chars.WhoKnows(r)
       if who then
@@ -658,7 +911,8 @@ function A.Restock()
   if cached then return cached end
   Pricing = ns.Pricing
   local rows, s = {}, S()
-  for itemID, l in pairs(ns.realm.ledger.items or {}) do
+  for itemID, l in Snapshot(ns.realm.ledger.items) do
+    Step()
     if (l.n or 0) >= 2 then
       local key = ns.KeyFor(itemID, 0)
       local listed = Pricing.Listed(key)
@@ -708,3 +962,7 @@ function A.Opportunities(filter)
   table.sort(out, function(a, b) return (a.profit or 0) > (b.profit or 0) end)
   return out
 end
+
+Compute.flips, Compute.resets, Compute.snipes = A.Flips, A.Resets, A.Snipes
+Compute.arbitrage, Compute.recipes, Compute.vendorflips = A.Arbitrage, A.Recipes, A.VendorFlips
+Compute.crafts, Compute.restock = A.Crafts, A.Restock

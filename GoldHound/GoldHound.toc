@@ -9,6 +9,7 @@
 ## Category: Auction House
 
 Core.lua
+Perf.lua
 Data.lua
 Characters.lua
 Inventory.lua

@@ -29,7 +29,7 @@ local function Rec()
   if not ns.db or not ns.charKey then return nil end
   local rec = ns.db.chars[ns.charKey]
   if not rec then
-    rec = { name = ns.charName, realm = ns.realmName, realmKey = ns.realmKey, professions = {} }
+    rec = { name = ns.charName, surname = ns.hasSurnames or nil, realm = ns.realmName, realmKey = ns.realmKey, professions = {} }
     ns.db.chars[ns.charKey] = rec
   end
   return rec

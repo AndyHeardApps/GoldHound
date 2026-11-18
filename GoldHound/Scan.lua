@@ -343,13 +343,25 @@ local function Signature(l)
 end
 
 -- Runs fn over a list in slices so the client never freezes, then calls done().
+-- Each slice stops after `size` items or once it has used SLICE_MS, whichever
+-- comes first, so a run of items with thousands of listings each cannot
+-- stall a frame.
+local SLICE_MS = 12
+local Clock = debugprofilestop or function() return os.clock() * 1000 end
+
 local function Batched(list, size, fn, status, done)
   local i, n = 1, #list
   local function step()
     if not state.running then return end
-    local stop = math.min(i + size - 1, n)
+    local limit = math.min(i + size - 1, n)
+    local stop = i - 1
     local ok, err = pcall(function()
-      for j = i, stop do fn(list[j]) end
+      local deadline = Clock() + SLICE_MS
+      for j = i, limit do
+        fn(list[j])
+        stop = j
+        if Clock() > deadline then break end
+      end
     end)
     if not ok then
       Scan.Abort("Scan failed while " .. status .. ": " .. tostring(err))
@@ -493,7 +505,22 @@ local function StorePrices(done)
 end
 
 -- Step 2: compare the previous scan's listings with this one. A listing that
--- vanished before its time-left band could have expired counts as a sale.
+-- vanished before its time-left band could have expired is a sale candidate,
+-- but not every disappearance is a sale:
+--  * A listing that only moved down a time-left band (Long to Medium) has a
+--    new signature but is still there, so unmatched old listings are paired
+--    with a same-price listing in a lower band before anything is counted.
+--  * Bid-only auctions cannot be bought before they end, so one that vanished
+--    early was cancelled.
+--  * Buyers take the cheapest listing first. A listing that vanished while a
+--    cheaper one from the previous scan is still up was almost certainly
+--    cancelled (usually to undercut), not bought. Commodities are bought
+--    strictly cheapest first; equipment gets some slack, since a buyer may
+--    prefer one listing over another.
+-- Each scan with sales also records the dearest unit price that sold, which
+-- is what Pricing.ProvenPrice uses as the price buyers actually pay.
+local GEAR_SLACK = 1.10
+
 local function InferSales(done)
   local now = state.scanTime
   local snap = ns.realm.snapshot
@@ -507,25 +534,65 @@ local function InferSales(done)
   for key in pairs(snap.keys) do table.insert(keys, key) end
   Batched(keys, 300, function(key)
     local packed = snap.keys[key]
+    -- Current listings by "count:buyout", then by band.
     local current = {}
     local agg = state.byKey[key]
     if agg then
       for _, l in ipairs(agg.listings) do
-        local sig = Signature(l)
-        current[sig] = (current[sig] or 0) + 1
+        local cb = ("%.0f:%.0f"):format(l.count or 0, math.floor(l.buyout or 0))
+        local bands = current[cb]
+        if not bands then bands = {}; current[cb] = bands end
+        local band = l.timeLeft or 0
+        bands[band] = (bands[band] or 0) + 1
       end
     end
-    local soldUnits, observedHours = 0, 0
-    for sig in packed:gmatch("[^;]+") do
-      local count, _, band = sig:match("^(%d+):(%d+):(%d+)$")
-      count, band = tonumber(count), tonumber(band)
-      if count then
-        local minSeconds = bandMin[band] or 0
-        observedHours = observedHours + math.min(elapsed, minSeconds) / 3600
-        if current[sig] and current[sig] > 0 then
-          current[sig] = current[sig] - 1
-        elseif elapsed < minSeconds then
-          soldUnits = soldUnits + count
+    -- The previous listings, as parallel arrays: "count:buyout", band, kept.
+    local ocb, oband, okept, n, observedHours = {}, {}, {}, 0, 0
+    for cs, bs, bandText in packed:gmatch("(%d+):(%d+):(%d+)") do
+      local band = tonumber(bandText)
+      n = n + 1
+      ocb[n], oband[n] = cs .. ":" .. bs, band
+      observedHours = observedHours + math.min(elapsed, bandMin[band] or 0) / 3600
+    end
+    -- Exact matches first, then listings that aged into a lower band.
+    for i = 1, n do
+      local bands = current[ocb[i]]
+      local band = oband[i]
+      if bands and (bands[band] or 0) > 0 then bands[band] = bands[band] - 1; okept[i] = true end
+    end
+    for i = 1, n do
+      if not okept[i] then
+        local bands = current[ocb[i]]
+        if bands then
+          for b = oband[i] - 1, 0, -1 do
+            if (bands[b] or 0) > 0 then bands[b] = bands[b] - 1; okept[i] = true; break end
+          end
+        end
+      end
+    end
+    -- The cheapest listing from last time that is still up. The snapshot is
+    -- saved sorted by unit price (buyouts first), so it is the first one kept.
+    local survivor
+    for i = 1, n do
+      if okept[i] then
+        local count, buyout = ocb[i]:match("^(%d+):(%d+)$")
+        count, buyout = tonumber(count), tonumber(buyout)
+        if buyout > 0 and count > 0 then survivor = buyout / count end
+        break
+      end
+    end
+    local ceiling = survivor and survivor * (ns.IsCommodityKey(key) and 1.001 or GEAR_SLACK)
+    local soldUnits, dearest = 0, nil
+    for i = 1, n do
+      if not okept[i] and elapsed < (bandMin[oband[i]] or 0) then
+        local count, buyout = ocb[i]:match("^(%d+):(%d+)$")
+        count, buyout = tonumber(count), tonumber(buyout)
+        if buyout > 0 and count > 0 then
+          local unit = buyout / count
+          if not ceiling or unit <= ceiling then
+            soldUnits = soldUnits + count
+            if not dearest or unit > dearest then dearest = unit end
+          end
         end
       end
     end
@@ -538,6 +605,7 @@ local function InferSales(done)
         local f = (24 * 14) / s.hrs
         s.u, s.hrs = s.u * f, s.hrs * f
       end
+      if dearest then ns.Pricing.RecordSalePrice(s, dearest, soldUnits, now) end
       sales[key] = s
     end
   end, "Inferring sales", done)

@@ -198,6 +198,8 @@ function Plan.Context(step)
     if merchantOpen then return "ready", "Buy", true end
     return "visit " .. (step.where or "a vendor"), "Buy", false
   elseif step.type == "mail" then
+    -- Forever delivers mail by full name; a first name alone may reach someone else.
+    if not ns.Chars.FullNameKnown(step.to) then return "log in on " .. step.to .. " once so GoldHound learns the full name", "Send", false end
     if mailOpen then return "ready", "Send", true end
     return "go to a mailbox", "Send", false
   elseif step.type == "craft" then

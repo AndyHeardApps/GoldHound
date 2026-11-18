@@ -17,7 +17,9 @@ ns.DEFAULTS = {
   scanSound = true,      -- play a sound when a full scan completes
   levelVendorOnly = false, -- levelling planner values products at vendor price only
   resetDiscount = 0.35,  -- cheap listings must be this far below the price history to reset
-  resetMaxDays = 7,      -- a reset must be sellable within this many days (when rate is known)
+  maxSellDays = 7,       -- anything bought to resell must sell within this many days, counting cheaper stock ahead of it
+  allowUnknownRate = false, -- suggest flips, resets and snipes for items whose sale rate is not known yet
+  maxDecline = 0.03,     -- a reset is skipped when the price trend falls faster than this fraction per day
   scanCooldown = 900,    -- seconds between full scans (server throttle is ~15 min)
   autoScan = false,      -- start a full scan whenever the cooldown ends while the AH is open
   craftCooldown = 120,   -- seconds between targeted craft refreshes (per-item searches, no server throttle)
@@ -55,11 +57,18 @@ function ns.On(name, fn)
   table.insert(callbacks[name], fn)
 end
 
+-- Runs fn(...), timed under `label` while the profiler (Perf.lua) is on.
+local function Run(label, fn, ...)
+  local perf = ns.Perf
+  if perf and perf.on then return perf.Run(label, fn, ...) end
+  return fn(...)
+end
+
 function ns.Fire(name, ...)
   local list = callbacks[name]
   if not list then return end
   for _, fn in ipairs(list) do
-    local ok, err = pcall(fn, ...)
+    local ok, err = pcall(Run, "callback " .. name, fn, ...)
     if not ok then geterrorhandler()(err) end
   end
 end
@@ -87,7 +96,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
   local list = eventHandlers[event]
   if not list then return end
   for _, fn in ipairs(list) do
-    local ok, err = pcall(fn, ...)
+    local ok, err = pcall(Run, "event " .. event, fn, ...)
     if not ok then geterrorhandler()(err) end
   end
 end)
@@ -102,7 +111,7 @@ function ns.Debounce(key, delay, fn)
   if timers[key] then timers[key]:Cancel() end
   timers[key] = C_Timer.NewTimer(delay, function()
     timers[key] = nil
-    fn()
+    Run("timer " .. key, fn)
   end)
 end
 
@@ -328,6 +337,9 @@ ns.RegisterEvent("ADDON_LOADED", function(name)
   GoldHoundDB = GoldHoundDB or {}
   local db = GoldHoundDB
   db.settings = db.settings or {}
+  -- "Reset max days" became "Max days to sell" and now covers flips and snipes too.
+  if db.settings.maxSellDays == nil and db.settings.resetMaxDays then db.settings.maxSellDays = db.settings.resetMaxDays end
+  db.settings.resetMaxDays = nil
   for k, v in pairs(ns.DEFAULTS) do
     if db.settings[k] == nil then db.settings[k] = v end
   end
@@ -345,6 +357,48 @@ ns.RegisterEvent("ADDON_LOADED", function(name)
   ns.Fire("DB_LOADED")
 end)
 
+-------------------------------------------------------------------------------
+-- Character names. On WoW Forever every character has a first name and a
+-- surname, and only the two together are unique: UnitName returns the surname
+-- as its second value (where other clients return a realm), and mail addressed
+-- to the first name alone goes to whichever character owns that first name.
+-- Returns the first name, the full name to address the character by, and the
+-- surname (nil on clients without surnames).
+-------------------------------------------------------------------------------
+function ns.PlayerFullName()
+  local first, surname = UnitName("player")
+  first = first or "Unknown"
+  if type(surname) ~= "string" or surname == "" then return first, first, nil end
+  -- GetUnitName gives the name joined the way the client joins it; fall back
+  -- to a space, which is how Forever writes full names.
+  local ok, whole = pcall(GetUnitName, "player", false)
+  if ok and type(whole) == "string" and whole ~= first and whole:find(first, 1, true) and whole:find(surname, 1, true) then
+    return first, whole, surname
+  end
+  return first, first .. " " .. surname, surname
+end
+
+-- Moves a character stored under its first name (before surnames were read)
+-- to its full name: the character record and its known recipes. Only the
+-- character that logs in first claims the old record; another alt sharing the
+-- first name starts fresh, and its recipes come back when it next opens its
+-- profession windows.
+function ns.MigrateCharacter(oldKey, newKey, first, full)
+  local chars = ns.db.chars
+  local old = chars[oldKey]
+  if old and old.name == first and not chars[newKey] then
+    chars[newKey], chars[oldKey] = old, nil
+    for _, r in pairs(ns.db.recipes or {}) do
+      if r.chars and r.chars[oldKey] ~= nil then
+        if r.chars[newKey] == nil then r.chars[newKey] = r.chars[oldKey] end
+        r.chars[oldKey] = nil
+      end
+    end
+  end
+  local rec = chars[newKey]
+  if rec then rec.name, rec.surname = full, true end
+end
+
 ns.RegisterEvent("PLAYER_LOGIN", function()
   if not ns.db then return end
   local realm = GetRealmName() or "Unknown"
@@ -358,8 +412,10 @@ ns.RegisterEvent("PLAYER_LOGIN", function()
   ns.realm.ledger = ns.realm.ledger or { items = {}, recent = {}, days = {} }
   ns.realm.shopping = ns.realm.shopping or {}
   ns.realm.worth = ns.realm.worth or {}       -- net worth samples { t, g = gold, i = inventory, a = auctions }
-  ns.charKey = (UnitName("player") or "Unknown") .. "-" .. realm
-  ns.charName = UnitName("player") or "Unknown"
+  local first, full, surname = ns.PlayerFullName()
+  ns.charFirst, ns.charName, ns.hasSurnames = first, full, surname ~= nil
+  ns.charKey = full .. "-" .. realm
+  if full ~= first then ns.MigrateCharacter(first .. "-" .. realm, ns.charKey, first, full) end
   for itemID in pairs(ns.Data.VendorSeed) do ns.ItemInfo(itemID) end
   for itemID in pairs(ns.db.vendorBuy) do ns.ItemInfo(itemID) end
   ns.Fire("READY")
@@ -389,7 +445,9 @@ local function Help()
   ns.Print("  /gh top [n] - priciest listings from the last scan, with raw values")
   ns.Print("  /gh units auto|unit|stack - how the full scan reports commodity prices (now %s%s)", s.buyoutMode or "auto", (s.buyoutMode or "auto") == "auto" and (", detected: " .. (ns.realm and ns.realm.perUnitBuyout == true and "per unit" or ns.realm and ns.realm.perUnitBuyout == false and "per stack" or "not yet")) or "")
   ns.Print("  /gh recipes - read the open profession window now and report each step")
-  ns.Print("  /gh reset prices|recipes|vendors|ledger|worth - wipe stored data")
+  ns.Print("  /gh reset prices|sales|recipes|vendors|ledger|worth - wipe stored data")
+  ns.Print("  /gh perf [report|reset] - profiler: reports anything that stalls the game")
+  ns.Print("  /gh pending - sale gold not collected yet, per character")
 end
 
 local function Status()
@@ -503,6 +561,16 @@ SlashCmdList.GOLDHOUND = function(msg)
     else
       ns.Print("Usage: /gh units auto|unit|stack")
     end
+  elseif cmd == "pending" then
+    ns.Print(ns.Mail.PendingText())
+    for name, c in pairs(ns.Mail.Pending().chars) do
+      ns.Print("  %s: %s in the mailbox, %s on its way (%d sale%s)", name, ns.Money(c.mail), ns.Money(c.coming), c.n, c.n == 1 and "" or "s")
+    end
+  elseif cmd == "perf" then
+    if rest == "report" then ns.Perf.Report()
+    elseif rest == "reset" then ns.Perf.Reset()
+    elseif rest == "on" or rest == "off" then ns.Perf.Enable(rest == "on")
+    else ns.Perf.Enable(not ns.Perf.on) end
   elseif cmd == "debug" then
     ns.debug = not ns.debug
     ns.Print("Debug %s.", ns.debug and "on" or "off")
@@ -513,6 +581,10 @@ SlashCmdList.GOLDHOUND = function(msg)
       ns.scan.byKey, ns.scan.byName = {}, {}
       ns.Analysis.Invalidate()
       ns.Print("Price and sale-rate data wiped for %s.", ns.realmKey)
+    elseif rest == "sales" then
+      ns.realm.sales = {}
+      ns.Analysis.Invalidate()
+      ns.Print("Sale-rate data wiped for %s. Rates return after about 12 hours of scans.", ns.realmKey)
     elseif rest == "recipes" then
       ns.db.recipes, ns.db.recipeItems = {}, {}
       ns.Print("Recipe data wiped.")
@@ -526,7 +598,7 @@ SlashCmdList.GOLDHOUND = function(msg)
       ns.realm.worth = {}
       ns.Print("Net worth history wiped for %s.", ns.realmKey)
     else
-      ns.Print("Usage: /gh reset prices|recipes|vendors|ledger|worth")
+      ns.Print("Usage: /gh reset prices|sales|recipes|vendors|ledger|worth")
       return
     end
     ns.Analysis.Invalidate()

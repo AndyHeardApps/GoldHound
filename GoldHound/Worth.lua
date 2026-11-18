@@ -29,14 +29,22 @@ function Worth.Compute()
         auctions = auctions + rec.auctionsValue
       elseif rec.name then
         names[rec.name] = true -- no exact figure yet; count their listings from the scan
+        names[(rec.name:gsub(" ", "-"))] = true
       end
     end
   end
-  for _, agg in pairs(ns.scan and ns.scan.byKey or {}) do
-    for _, l in ipairs(agg.listings or {}) do
-      if l.owner and names[l.owner] and (l.buyout or 0) > 0 then auctions = auctions + l.buyout end
+  -- Walking every listing is costly on a busy auction house, so only when
+  -- some character's auctions have no exact figure yet.
+  if next(names) then
+    for _, agg in pairs(ns.scan and ns.scan.byKey or {}) do
+      for _, l in ipairs(agg.listings or {}) do
+        if l.owner and names[l.owner] and (l.buyout or 0) > 0 then auctions = auctions + l.buyout end
+      end
     end
   end
+  -- Sale gold not collected yet, on every character.
+  local pending = ns.Mail.Pending()
+  auctions = auctions + pending.mail + pending.coming
   return gold, inventory, auctions
 end
 
@@ -83,9 +91,13 @@ local function CaptureOwnedAuctions()
   local okn, n = pcall(C_AuctionHouse.GetNumOwnedAuctions)
   if not okn or type(n) ~= "number" then return end
   local total = 0
+  local list = {}
+  local sold = Enum and Enum.AuctionStatus and Enum.AuctionStatus.Sold or 1
   for i = 1, n do
     local ok, a = pcall(C_AuctionHouse.GetOwnedAuctionInfo, i)
-    if ok and type(a) == "table" then
+    if ok and type(a) == "table" then table.insert(list, a) end
+    -- Sold auctions are pending gold, counted from the ledger instead.
+    if ok and type(a) == "table" and a.status ~= sold then
       local qty = a.quantity or 1
       local value = 0
       if a.unitPrice and a.unitPrice > 0 then value = a.unitPrice * qty
@@ -96,6 +108,7 @@ local function CaptureOwnedAuctions()
   end
   rec.auctionsValue = total
   rec.auctionsT = time()
+  ns.Mail.NoteOwnedAuctions(list)
   Schedule()
 end
 ns.RegisterEvent("OWNED_AUCTIONS_UPDATED", CaptureOwnedAuctions)

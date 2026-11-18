@@ -9,7 +9,7 @@ auction house cut, return on investment, and the item's sale rate.
 | Tab | Category | What it means |
 | --- | --- | --- |
 | Opportunities | Flip | A single auction far below the item's market value. Buy, relist. |
-| Opportunities | Reset | A commodity whose cheap listings all sit well under its price history, cost less than the gold you have, and sell fast enough to move within a week. Buy them all, relist at the historical price. |
+| Opportunities | Reset | A commodity whose cheap listings all sit well under its price history, cost less than the gold you have, and sell fast enough to move within a week. Buy them all, relist at the historical price (capped at the proven sale price). Skipped when the price is steadily falling, since then the low price is the new market rather than a dip. |
 | Opportunities | Snipe | An auction ending soon where the required bid is far below market value. |
 | Opportunities | Vendor sell | An auction cheaper than what a vendor pays for it. |
 | Opportunities | Disenchant | An auction worth more as enchanting materials. Only shown when one of your characters has enough Enchanting skill. |
@@ -52,6 +52,55 @@ but it is labelled as a low floor in tooltips and is what the Reset category
 looks for. Crafting revenue, net worth and the posting helper all use this
 market value.
 
+## Sales ledger and pending gold
+
+A sale is recorded in the Ledger as soon as GoldHound sees it, not only when
+you take the gold from the mailbox:
+
+- **Sold**: the "A buyer has been found" message (anywhere), or a sold auction
+  in your auctions list at the auction house. The gold arrives by mail about an
+  hour later; the Status column shows when. Before the invoice the amount is
+  an estimate (marked ~): the listing price less the auction house cut.
+- **In mailbox**: the invoice has arrived. Its figures replace the estimate.
+- **Collected**: you took the gold.
+
+The Ledger footer and `/gh pending` show the gold still to collect, and net
+worth counts it. A sale announced in chat is priced from your listings as last
+seen at the auction house, so open your auctions there now and then.
+
+## WoW Forever names
+
+Forever characters have a first name and a surname, and mail goes by the full
+name. GoldHound records each character by its full name when it logs in;
+characters stored before this are moved over then. Until an alt has logged in
+once, its full name is unknown, and plan steps that mail to it ask you to log
+in on it first rather than risk mailing a stranger with the same first name.
+
+## Will it actually sell?
+
+Flips, resets and snipes are only worth anything if the item sells again, so
+each one has to pass the same checks before it is shown:
+
+- **Known sale rate.** Items with no observed sales are left out (the "Allow
+  unknown sale rate" setting brings them back, marked as such).
+- **Proven sale price.** Every scan that sees sales records the dearest unit
+  price that sold. The median of those over two weeks is the price buyers
+  have actually been paying. Discounts and resale are measured against that
+  when it is lower than the listed market value, so an item whose "market"
+  is just stock nobody buys no longer looks underpriced.
+- **Days to sell.** Your units sell after everything other sellers have
+  listed cheaper, so days to sell is (your units + the units ahead of you) /
+  sale rate, and must be within "Max days to sell".
+- **Price trend.** The trend is the Theil-Sen slope of the floor over the
+  stored history (up to a week, at least 12 hours): the median slope between
+  every pair of points, which a single dip barely moves but a steady decline
+  does. When it is falling, the resale price is projected to when your
+  average unit would sell. Resets are skipped outright when it falls faster
+  than "Reset max decline %/day".
+
+The tooltip on each row shows the proven price, trend, stock ahead of you and
+the expected resale.
+
 ## Levelling
 
 Each craft is costed at the materials (vendor, auction house or crafted
@@ -76,8 +125,13 @@ them, and colours are only known for characters that have opened the window.
 The game never reports how fast items sell, so GoldHound infers it:
 
 1. Each full scan is compared with the previous one. A listing that vanished
-   before its time-left band could have expired counts as a sale. Rates become
-   available after about 12 hours of observation and improve with every scan.
+   before its time-left band could have expired counts as a sale, except
+   when it is plainly not one: a listing that only moved into a shorter
+   time-left band, a bid-only auction (it cannot be bought early), or a
+   listing priced above a cheaper one from the last scan that is still up
+   (buyers take the cheapest first, so that one was cancelled, usually to
+   undercut). Rates become available after about 12 hours of observation and
+   improve with every scan.
 2. Your own mailbox invoices give an exact rate for things you sell.
 
 Until there is enough data a suggestion says "unknown" rather than guessing.
@@ -131,7 +185,9 @@ Until there is enough data a suggestion says "unknown" rather than guessing.
 | `/gh tooltip` | Toggle the tooltip lines |
 | `/gh status` | Database summary |
 | `/gh units auto\|unit\|stack` | How the full scan reports commodity buyouts. Auto-detected after each scan by comparing one listing with a live search; override only if the detection is wrong |
-| `/gh reset prices\|recipes\|vendors\|ledger\|worth` | Wipe stored data |
+| `/gh reset prices\|sales\|recipes\|vendors\|ledger\|worth` | Wipe stored data (`sales` clears only sale rates, keeping price history) |
+| `/gh perf [report\|reset]` | Profiler: while on, any GoldHound call over 50 ms and any frame over 1 s is reported in chat with what took the time; `report` lists the slowest functions |
+| `/gh pending` | Sale gold not collected yet: in mailboxes and on its way, per character |
 
 ## Notes on the Forever client
 
