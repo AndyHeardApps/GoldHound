@@ -13,6 +13,7 @@ Data.lua
 Characters.lua
 Inventory.lua
 Pricing.lua
+API.lua
 Scan.lua
 Professions.lua
 Vendor.lua
