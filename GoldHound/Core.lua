@@ -399,10 +399,117 @@ function ns.MigrateCharacter(oldKey, newKey, first, full)
   if rec then rec.name, rec.surname = full, true end
 end
 
+-- The realm this character is on. Forever 1.60.1 (71037) sometimes reports a
+-- blank realm name, which would put everything under an empty realm with no
+-- prices. Fall back to the last realm GoldHound saw: the one remembered from a
+-- good login, else the realm of the most recently seen character.
+local function CurrentRealm()
+  local ok, name = pcall(GetRealmName)
+  if ok and type(name) == "string" and name ~= "" then
+    ns.db.lastRealm = name
+    return name
+  end
+  if ns.db.lastRealm then return ns.db.lastRealm, true end
+  local best, bestSeen
+  for _, rec in pairs(ns.db.chars) do
+    if type(rec.realm) == "string" and rec.realm ~= "" and (rec.lastSeen or 0) > (bestSeen or -1) then
+      best, bestSeen = rec.realm, rec.lastSeen or 0
+    end
+  end
+  return best or "Unknown", best ~= nil
+end
+
+-- Fills keys of `into` that `from` has and `into` lacks.
+local function FillMissing(into, from)
+  for k, v in pairs(from or {}) do
+    if into[k] == nil then into[k] = v end
+  end
+end
+
+-- Moves sales, prices, net worth samples and characters recorded under a blank
+-- realm name (before the fallback above existed) into the real realm.
+local function AdoptBlankRealm(realm, faction)
+  local blankKey, realKey = "-" .. faction, realm .. "-" .. faction
+  local from, into = ns.db.realms[blankKey], ns.db.realms[realKey]
+  if from and into and from ~= into then
+    into.prices, into.sales, into.shopping = into.prices or {}, into.sales or {}, into.shopping or {}
+    FillMissing(into.prices, from.prices)
+    FillMissing(into.sales, from.sales)
+    FillMissing(into.shopping, from.shopping)
+
+    into.worth = into.worth or {}
+    for _, s in ipairs(from.worth or {}) do into.worth[#into.worth + 1] = s end
+    table.sort(into.worth, function(a, b) return (a.t or 0) < (b.t or 0) end)
+
+    local fl = from.ledger or {}
+    into.ledger = into.ledger or { items = {}, recent = {}, days = {} }
+    local il = into.ledger
+    il.items, il.days, il.recent = il.items or {}, il.days or {}, il.recent or {}
+    for itemID, f in pairs(fl.items or {}) do
+      local l = il.items[itemID]
+      if not l then
+        il.items[itemID] = f
+      else
+        l.n, l.units = (l.n or 0) + (f.n or 0), (l.units or 0) + (f.units or 0)
+        l.gross, l.net = (l.gross or 0) + (f.gross or 0), (l.net or 0) + (f.net or 0)
+        l.first = math.min(l.first or f.first or 0, f.first or l.first or 0)
+        if (f.last or 0) > (l.last or 0) then l.last, l.name = f.last, f.name or l.name end
+      end
+    end
+    for day, f in pairs(fl.days or {}) do
+      local d = il.days[day] or { net = 0, n = 0 }
+      d.net, d.n = d.net + (f.net or 0), d.n + (f.n or 0)
+      il.days[day] = d
+    end
+    for _, e in ipairs(fl.recent or {}) do il.recent[#il.recent + 1] = e end
+    table.sort(il.recent, function(a, b) return (a.t or 0) > (b.t or 0) end) -- newest first
+
+    if (from.lastScan or 0) > (into.lastScan or 0) then into.lastScan = from.lastScan end
+    ns.db.realms[blankKey] = nil
+  end
+
+  -- Characters saved as "Name-" with an empty realm.
+  local moves = {}
+  for key, rec in pairs(ns.db.chars) do
+    if rec.realm == "" and rec.realmKey == blankKey then moves[#moves + 1] = key end
+  end
+  for _, oldKey in ipairs(moves) do
+    local rec = ns.db.chars[oldKey]
+    local newKey = (rec.name or oldKey:sub(1, -2)) .. "-" .. realm
+    local target = ns.db.chars[newKey]
+    if target then
+      -- Newer data wins; anything only the older record has is kept.
+      if (rec.lastSeen or 0) >= (target.lastSeen or 0) then
+        for k, v in pairs(rec) do target[k] = v end
+      else
+        FillMissing(target, rec)
+      end
+    else
+      target = rec
+      ns.db.chars[newKey] = target
+    end
+    target.realm, target.realmKey = realm, realKey
+    ns.db.chars[oldKey] = nil
+    for _, r in pairs(ns.db.recipes or {}) do
+      if r.chars and r.chars[oldKey] ~= nil then
+        if r.chars[newKey] == nil then r.chars[newKey] = r.chars[oldKey] end
+        r.chars[oldKey] = nil
+      end
+    end
+  end
+  return #moves
+end
+
 ns.RegisterEvent("PLAYER_LOGIN", function()
   if not ns.db then return end
-  local realm = GetRealmName() or "Unknown"
+  local realm, guessed = CurrentRealm()
   local faction = UnitFactionGroup("player") or "Neutral"
+  ns.db.realms[realm .. "-" .. faction] = ns.db.realms[realm .. "-" .. faction] or {}
+  local hadBlank, movedChars = false, 0
+  if realm ~= "Unknown" then
+    hadBlank = ns.db.realms["-" .. faction] ~= nil
+    movedChars = AdoptBlankRealm(realm, faction)
+  end
   ns.realmName = realm
   ns.realmKey = realm .. "-" .. faction
   ns.db.realms[ns.realmKey] = ns.db.realms[ns.realmKey] or {}
@@ -420,6 +527,12 @@ ns.RegisterEvent("PLAYER_LOGIN", function()
   for itemID in pairs(ns.db.vendorBuy) do ns.ItemInfo(itemID) end
   ns.Fire("READY")
   ns.Print("v%s loaded. /gh opens the window, /gh help lists commands.", ns.version)
+  if guessed then
+    ns.Print("The game didn't report a realm name; using %s, the last realm GoldHound saw.", realm)
+  end
+  if hadBlank or movedChars > 0 then
+    ns.Print("Moved data saved under a blank realm name back into %s.", realm)
+  end
 end)
 
 -------------------------------------------------------------------------------
