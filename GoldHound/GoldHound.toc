@@ -12,6 +12,7 @@ Core.lua
 Perf.lua
 Data.lua
 Characters.lua
+Cooldowns.lua
 Inventory.lua
 Pricing.lua
 API.lua

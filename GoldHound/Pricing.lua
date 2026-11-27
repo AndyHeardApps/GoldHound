@@ -475,7 +475,9 @@ end
 
 -- Returns cost per unit, source ("vendor", "ah", "craft"), and detail (recipe ID for crafts).
 -- `qty` is how many units are needed; the auction house leg averages the
--- cheapest listings that cover it.
+-- cheapest listings that cover it. A craft with a cooldown (Mooncloth, a
+-- transmute) makes one per cooldown, so it is no supply: it is used only when
+-- the item cannot be bought at all.
 function Pricing.ReagentCost(itemID, depth, visited, qty)
   depth = depth or 0
   visited = visited or {}
@@ -486,12 +488,18 @@ function Pricing.ReagentCost(itemID, depth, visited, qty)
   if ah and (not best or ah < best) then best, source = ah, "ah" end
   if depth < 3 and not visited[itemID] then
     visited[itemID] = true
+    local limited, limitedID
     for _, recipeID in ipairs(Pricing.RecipesFor(itemID)) do
       local craft = Pricing.CraftCost(recipeID, depth + 1, visited)
-      if craft and craft.perUnit and (not best or craft.perUnit < best) then
-        best, source, detail = craft.perUnit, "craft", recipeID
+      if craft and craft.perUnit then
+        if ns.Cooldowns.Is(recipeID) then
+          if not limited or craft.perUnit < limited then limited, limitedID = craft.perUnit, recipeID end
+        elseif not best or craft.perUnit < best then
+          best, source, detail = craft.perUnit, "craft", recipeID
+        end
       end
     end
+    if not best and limited then best, source, detail = limited, "craft", limitedID end
     visited[itemID] = nil
   end
   return best, source, detail

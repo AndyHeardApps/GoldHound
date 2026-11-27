@@ -561,6 +561,7 @@ local function Help()
   ns.Print("  /gh reset prices|sales|recipes|vendors|ledger|worth - wipe stored data")
   ns.Print("  /gh perf [report|reset] - profiler: reports anything that stalls the game")
   ns.Print("  /gh pending - sale gold not collected yet, per character")
+  ns.Print("  /gh cooldowns - cooldown crafts (Mooncloth, transmutes) and when each character can make them")
 end
 
 local function Status()
@@ -674,6 +675,8 @@ SlashCmdList.GOLDHOUND = function(msg)
     else
       ns.Print("Usage: /gh units auto|unit|stack")
     end
+  elseif cmd == "cooldowns" or cmd == "cd" then
+    ns.Cooldowns.Report()
   elseif cmd == "pending" then
     ns.Print(ns.Mail.PendingText())
     for name, c in pairs(ns.Mail.Pending().chars) do

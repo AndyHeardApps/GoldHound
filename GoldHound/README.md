@@ -137,6 +137,24 @@ or your profession window. Reputation needs are guessed from the price until
 you open the vendor (Nina Surefire or Mivin Shadowweave at Three Corners),
 which records every recipe's real Favor price and reputation.
 
+## Cooldown crafts
+
+Crafts with a cooldown (Mooncloth, transmutes) make one per character per
+cooldown, so GoldHound does not treat them as a supply:
+
+- Their products are priced at what they cost to buy, not at their material
+  cost, when pricing other crafts, restocks, plans and Commerce fills. The
+  craft is used only when the product cannot be bought at all.
+- The Crafting tab suggests a cooldown craft only while one of your
+  characters has it ready, and its tooltip says who and when.
+- Plan steps for a cooldown craft wait until the character's cooldown is up.
+- Levelling plans leave them out.
+
+Each character's cooldowns are read when its profession window opens (and
+after every craft); `/gh cooldowns` lists them. A recipe's cooldown length is
+learned from the game; Mooncloth (4 days) and the transmutes are recognised by
+name until then.
+
 ## Sales ledger and pending gold
 
 A sale is recorded in the Ledger as soon as GoldHound sees it, not only when
@@ -272,6 +290,7 @@ Until there is enough data a suggestion says "unknown" rather than guessing.
 | `/gh units auto\|unit\|stack` | How the full scan reports commodity buyouts. Auto-detected after each scan by comparing one listing with a live search; override only if the detection is wrong |
 | `/gh reset prices\|sales\|recipes\|vendors\|ledger\|worth` | Wipe stored data (`sales` clears only sale rates, keeping price history) |
 | `/gh perf [report\|reset]` | Profiler: while on, any GoldHound call over 50 ms and any frame over 1 s is reported in chat with what took the time; `report` lists the slowest functions |
+| `/gh cooldowns` | Cooldown crafts (Mooncloth, transmutes) and when each character can make them next |
 | `/gh pending` | Sale gold not collected yet: in mailboxes and on its way, per character |
 
 ## Notes on the Forever client

@@ -143,6 +143,7 @@ local function Capture(verbose)
         end
         rec.difficulty, rec.trivial = nil, nil
         rec.t = time()
+        ns.Cooldowns.Record(recipeID, rec)
         if verbose and not sample then
           sample = ("%s -> item %s x%d-%d, %d reagents"):format(rec.name or "?", tostring(rec.out), rec.qmin, rec.qmax, #reagents)
         end

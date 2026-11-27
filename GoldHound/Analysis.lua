@@ -832,7 +832,9 @@ function A.Crafts()
   local rows, s = {}, S()
   for recipeID, r in Snapshot(ns.db.recipes) do
     Step()
-    if r.out and r.complete then
+    -- A cooldown craft is suggested only while a character has it ready.
+    local cooldown = ns.Cooldowns.State(recipeID)
+    if r.out and r.complete and not (cooldown and cooldown.ready == 0) then
       local who = Chars.WhoKnows(r)
       if who then
         local cost = Pricing.CraftCost(recipeID)
@@ -876,6 +878,9 @@ function A.Crafts()
             end
             local planned = ns.UI and ns.UI.PlannedCrafts and ns.UI.PlannedCrafts(recipeID) or 0
             if planned > 0 then table.insert(lines, 1, { "In plan", planned .. " crafts" }) end
+            if cooldown then
+              table.insert(lines, 1, { "Cooldown", ("once every %s per character, %s"):format(ns.Cooldowns.Text(cooldown.duration), ns.Cooldowns.StateText(cooldown)) })
+            end
             table.insert(rows, Finish({
               cat = "craft", key = key, recipeID = recipeID, itemID = r.out, link = info and info.link, name = r.name, icon = r.icon,
               prof = r.prof, who = who, qty = cost.avgOut, cost = cost.total, revenue = revenue, profit = profit, market = value,
@@ -936,6 +941,7 @@ function A.Restock()
             { "Listed now", tostring(listed) },
             { "Market value", market and ns.Money(market) or "unknown" },
             { "Craft cost", cost and ns.Money(cost) or "no known recipe" },
+            recipeID and ns.Cooldowns.Is(recipeID) and { "Cooldown", ("once every %s per character, %s"):format(ns.Cooldowns.Text(ns.Cooldowns.State(recipeID).duration), ns.Cooldowns.StateText(ns.Cooldowns.State(recipeID))) } or nil,
           },
         }))
       end

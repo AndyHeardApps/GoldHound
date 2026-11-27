@@ -203,6 +203,8 @@ function Plan.Context(step)
     if mailOpen then return "ready", "Send", true end
     return "go to a mailbox", "Send", false
   elseif step.type == "craft" then
+    local ready, at = ns.Cooldowns.ReadyFor(step.recipeID, step.char)
+    if not ready then return "on cooldown, ready in " .. ns.Cooldowns.Text(at - time()), "Craft", false end
     if ProfessionOpen(step) then return "ready", "Craft", true end
     return "open " .. (step.prof or "profession"), "Open", true
   elseif step.type == "post" then

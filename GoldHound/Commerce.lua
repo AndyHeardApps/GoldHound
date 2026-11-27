@@ -940,6 +940,10 @@ local function Obtain(itemID, count, name, source, detail)
     local crafts = math.ceil(count / math.max(avgOut, 0.0001))
     if ns.UI and ns.UI.ShowShopping then ns.UI.ShowShopping(detail, crafts) end
     ns.Print("Added %d craft%s of %s to the Plan tab; it lists the materials to buy.", crafts, crafts == 1 and "" or "s", (r and r.name) or name)
+    local cooldown = ns.Cooldowns.State(detail)
+    if cooldown and crafts > 1 then
+      ns.Print("%s has a %s cooldown: one craft per character each time (%s).", (r and r.name) or name, ns.Cooldowns.Text(cooldown.duration), ns.Cooldowns.StateText(cooldown))
+    end
   elseif source == "vendor" then
     ns.Print("%d %s is cheapest from a vendor.", count, name)
   elseif itemID then

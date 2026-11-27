@@ -115,6 +115,8 @@ local function ProductValue(r)
 end
 
 local function Candidate(recipeID, r, entry)
+  -- One craft per cooldown is no way to level.
+  if ns.Cooldowns.Is(recipeID) then return nil end
   local Y, E, G, yExact, eExact = Thresholds(r, entry)
   if not Y then return nil end
   local cost = ns.Pricing.CraftCost(recipeID)
