@@ -24,6 +24,7 @@ Analysis.lua
 Buy.lua
 Refresh.lua
 Worth.lua
+Commerce.lua
 Chart.lua
 Plan.lua
 Levelling.lua

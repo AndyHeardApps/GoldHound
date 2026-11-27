@@ -221,7 +221,7 @@ local function OnCommodityResults(s, itemID)
       Send(s, "price quote", function() C_AuctionHouse.StartCommoditiesPurchase(itemID, qty, expectedUnit) end)
       Timeout(8, s)
     end,
-    function() if active == s then Finish("Purchase cancelled.") end end)
+    function() if active == s then Buy.cancelled = true; Finish("Purchase cancelled.") end end)
 end
 
 local function OnCommodityQuote(s, unitPrice, totalPrice)
@@ -252,6 +252,7 @@ local function OnCommodityQuote(s, unitPrice, totalPrice)
     function()
       if active ~= s then return end
       C_AuctionHouse.CancelCommoditiesPurchase()
+      Buy.cancelled = true
       Finish("Purchase cancelled.")
     end)
 end
@@ -346,7 +347,7 @@ local function ChooseBuyout(s)
       s.pendingAuction = best.auctionID
       C_AuctionHouse.PlaceBid(best.auctionID, best.buyout)
     end,
-    function() if active == s then Finish("Purchase cancelled.") end end)
+    function() if active == s then Buy.cancelled = true; Finish("Purchase cancelled.") end end)
 end
 
 local function ChooseBid(s)
@@ -404,6 +405,10 @@ end
 function Buy.IsBusy()
   return active ~= nil
 end
+
+-- Set when you cancel a purchase popup, so a queue of purchases (the Commerce
+-- tab's Buy N) can stop instead of offering the next one.
+Buy.cancelled = false
 
 frame:SetScript("OnEvent", function(_, event, ...)
   local s = active

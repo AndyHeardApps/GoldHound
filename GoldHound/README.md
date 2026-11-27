@@ -52,6 +52,91 @@ but it is labelled as a low floor in tooltips and is what the Reset category
 looks for. Crafting revenue, net worth and the posting helper all use this
 market value.
 
+## Commerce: Merchant's Favor
+
+The Commerce tab works out the cheapest way to earn Merchant's Favor from the
+Azeroth Commerce Authority (or Durotar Supply and Logistics). Each row is a
+Waylaid Crate with its cheapest fill: every bundle the crate accepts is
+priced at the cheapest of buying it, a vendor, or crafting it on one of your
+characters, and divided by the Favor the crate pays.
+
+- **Per Favor**: the cost with a crate you already hold.
+- **Buy + fill**: the cost including buying the crate on the auction house.
+  The footer names the cheapest overall, which is the gold value of Favor.
+- The tooltip lists every fill option with its cost and source.
+
+The crate list ships with GoldHound (from player guides) and is replaced by
+what the game shows: crate item IDs from crates in your bags or on the
+auction house, fill options from the crate's tooltip, and Favor per crate
+from your own turn-ins. The Performance Bonus can add up to 100%, so the
+lowest payout seen is the base and the average is what a crate is expected to
+pay. Artisan payouts are marked ~ until you have turned one in.
+
+### Reputation
+
+The Reputation view (button at the top of the Commerce tab) lists every way to
+gain standing you can act on now, cheapest per point first:
+
+- **Craftsman's Writs** you hold or can buy. Cost is the writ (free if held)
+  plus the requested item at its cheapest (buy, vendor or craft yourself),
+  less the coin pouch the customer pays, divided by the reputation (75, 125
+  or 200). A writ whose pouch is worth more than it costs shows in green.
+  Each order can be delivered once a day per character; delivered ones show
+  "done today" until the daily reset.
+- **Sealed writs**: valued at the average cost of the orders their tier can
+  open into, weighted by what your own writs have rolled.
+- **Forged Delivery Receipt**: 15 Favor (at the Favor view's cheapest price)
+  plus the cheapest empty crate, for 50 reputation with no daily limit. Needs
+  Friendly.
+
+The footer shows your standing and the cheapest way to the next one: today's
+writs, cheapest first, then receipts for the rest.
+
+The order list ships with GoldHound and grows as you play: a writ that opens
+into an order the list lacks is filed under its tier, and quest objectives
+give each order's real quantity.
+
+### Buying from the Commerce tab
+
+Set **Quantity** at the top of the tab, then use the row buttons (at the
+auction house):
+
+- **Buy N**: buys N crates (Favor view) or N of that writ (Reputation view),
+  cheapest listings first. On the receipt row, **Crate N** buys the cheapest
+  empty crates to use with receipts.
+- **Fill N**: gets what N crates or N orders need, the cheapest way: bought
+  on the auction house, or, when crafting it is cheaper, the crafts are added
+  to the Plan tab, which lists their materials to buy.
+
+Each purchase is confirmed in a popup and refused if the price has jumped
+since the scan. Several separate listings are bought one after another;
+cancelling a popup stops the rest.
+
+### Recipes
+
+The Recipes view ranks the Commerce Authority recipes for the professions
+your characters have, quickest payback first:
+
+- **Cost**: what it takes to own the recipe: its Favor at the Favor view's
+  cheapest price, plus the cheapest route to the reputation it needs (from
+  the Reputation view).
+- **Profit**: what the product sells for after the cut and deposit, less the
+  materials at their cheapest (bought or crafted).
+- **Payback**: Cost divided by profit per craft times sales a day. This
+  assumes you supply the whole market, so with other sellers it takes
+  longer.
+- Bind-on-pickup products cannot be sold, so those recipes show "own use".
+- **Status** says what stands in the way: skill, reputation, Favor, or "buy
+  now".
+
+The footer names the recipe to aim for and the best one you can buy now.
+
+Every Alchemy recipe ships with its reagents; Tailoring patterns ship
+without, so their materials appear once GoldHound reads the pattern's tooltip
+or your profession window. Reputation needs are guessed from the price until
+you open the vendor (Nina Surefire or Mivin Shadowweave at Three Corners),
+which records every recipe's real Favor price and reputation.
+
 ## Sales ledger and pending gold
 
 A sale is recorded in the Ledger as soon as GoldHound sees it, not only when

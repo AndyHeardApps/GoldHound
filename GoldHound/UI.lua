@@ -249,6 +249,172 @@ local function AddCraftProfit(row, recipeID, crafts)
   end
 end
 
+local function PerFavor(v) if v == nil then return Unknown() end return ns.Money(v) end
+
+local COMMERCE_COLUMNS = {
+  { label = "Crate", width = 170, item = true, text = function(r) return r.link or r.short end, value = function(r) return r.short end },
+  { label = "Fill with", width = 140, text = function(r) return ns.Commerce.FillText(r.best) end, value = function(r) return r.best and r.best.name or "" end },
+  { label = "Favor", width = 40, align = "RIGHT", text = function(r) return r.favor and ((r.favorSource:find("expected") and "~" or "") .. (r.favor == math.floor(r.favor) and ("%d"):format(r.favor) or ("%.1f"):format(r.favor))) or "?" end, value = function(r) return r.favor or 0 end },
+  { label = "Fill", width = 70, align = "RIGHT", text = function(r) return Money(r.fillCost) end, value = function(r) return r.fillCost or math.huge end },
+  { label = "Crate", width = 70, align = "RIGHT", text = function(r) return r.crateCost and ((r.crateListed and "" or "|cff9d9d9d") .. ns.Money(r.crateCost) .. (r.crateListed and "" or R)) or Unknown() end, value = function(r) return r.crateCost or math.huge end },
+  { label = "Total", width = 72, align = "RIGHT", text = function(r) return Money(r.totalCost) end, value = function(r) return r.totalCost or math.huge end },
+  { label = "Gold/Favor", width = 72, align = "RIGHT", text = function(r) return PerFavor(r.perFavorBuy) end, value = function(r) return r.perFavorBuy or math.huge end },
+  { label = "If held", width = 66, align = "RIGHT", text = function(r) return PerFavor(r.perFavorFill) end, value = function(r) return r.perFavorFill or math.huge end },
+  { label = "Have", width = 36, align = "RIGHT", text = function(r) return r.have > 0 and tostring(r.have) or "" end, value = function(r) return r.have end },
+  { label = "", width = 58, button = true },
+  { label = "", width = 58, button2 = true },
+}
+
+local function CommerceTooltip(row, tt)
+  local L = function(a, b) tt:AddDoubleLine(a, b, 0.8, 0.8, 0.8, 1, 1, 1) end
+  L("Merchant's Favor", row.favor and (("%s (%s)"):format(row.favor == math.floor(row.favor) and tostring(row.favor) or ("%.1f"):format(row.favor), row.favorSource)) or "unknown")
+  L("Goods", (row.kind == "crafted" and "Crafted" or "Gathered") .. (", level %d to fill"):format(row.level or 0))
+  if row.crateCost then L("Crate", ns.Money(row.crateCost) .. (row.crateListed and "" or " (last seen; none listed now)")) else L("Crate", "price not known yet") end
+  if row.have > 0 then L("Crates you hold", tostring(row.have)) end
+  tt:AddLine(" ")
+  tt:AddLine(row.fillsFromGame and "Fill options (from the crate's tooltip):" or "Fill options (shipped list; replaced once GoldHound reads the crate):", 1, 0.82, 0)
+  for _, o in ipairs(row.options) do
+    local right = o.cost and (("%s, %s per Favor"):format(ns.Money(o.cost), o.perFavor and ns.Money(o.perFavor) or "?")) or "no price yet"
+    L(("%d %s"):format(o.qty, o.name) .. (o.have > 0 and (" |cff9d9d9d(have %d)|r"):format(o.have) or ""), right .. (o.source and ("  |cff9d9d9d" .. ns.Commerce.SourceText(o) .. "|r") or ""))
+  end
+  tt:AddLine(" ")
+  if row.totalCost and row.favor then
+    L("Buying the crate", ("%s + %s = %s / %s Favor = %s"):format(ns.Money(row.fillCost), ns.Money(row.crateCost), ns.Money(row.totalCost), ("%g"):format(math.floor(row.favor * 10 + 0.5) / 10), ns.Money(row.perFavorBuy)))
+  end
+  if row.fillCost and row.favor then
+    L("With a crate you hold", ("%s / %s Favor = %s"):format(ns.Money(row.fillCost), ("%g"):format(math.floor(row.favor * 10 + 0.5) / 10), ns.Money(row.perFavorFill)))
+  end
+  tt:AddLine("Fill and Crate are what one crate costs; Total adds them. Gold/Favor is Total divided by the Favor the crate pays, and If held is the same without buying the crate. Each fill is priced at the cheapest of buying it, a vendor, or crafting it on one of your characters.", 0.8, 0.8, 0.8, true)
+end
+
+local REP_COLUMNS = {
+  { label = "Option", width = 166, item = true, text = function(r) return ns.Commerce.RepRowText(r) end, value = function(r) return ns.Commerce.RepRowText(r) end },
+  { label = "Tier", width = 62, text = function(r) return r.kind == "receipt" and "Receipt" or (r.tier or "?") end, value = function(r) return r.rep or 0 end },
+  { label = "Rep", width = 34, align = "RIGHT", text = function(r) return r.rep and tostring(r.rep) or "?" end, value = function(r) return r.rep or 0 end },
+  { label = "Writ", width = 64, align = "RIGHT", text = function(r) if r.kind ~= "receipt" and r.have > 0 then return "|cff60ff60held|r" end return Money(r.writCost) end, value = function(r) return r.writCost or math.huge end },
+  { label = "Item", width = 66, align = "RIGHT", text = function(r) return (r.kind == "sealed" and r.itemCost and "~" or "") .. Money(r.itemCost) end, value = function(r) return r.itemCost or math.huge end },
+  { label = "Net cost", width = 70, align = "RIGHT", text = function(r) if r.net and r.net < 0 then return GREEN .. ns.Money(r.net) .. R end return Money(r.net) end, value = function(r) return r.net or math.huge end },
+  { label = "Gold/rep", width = 64, align = "RIGHT", text = function(r) return PerFavor(r.perRep) end, value = function(r) return (r.done or r.locked) and math.huge or (r.perRep or math.huge) end },
+  { label = "Deliver to", width = 90, text = function(r) return r.order and r.order.zone or "" end, value = function(r) return r.order and r.order.zone or "" end },
+  { label = "Status", width = 80, text = function(r) return ns.Commerce.RepStatus(r) end, value = function(r) return ns.Commerce.RepStatus(r) end },
+  { label = "Have", width = 32, align = "RIGHT", text = function(r) return r.have > 0 and tostring(r.have) or "" end, value = function(r) return r.have end },
+  { label = "", width = 58, button = true },
+  { label = "", width = 58, button2 = true },
+}
+
+local function RepTooltip(row, tt)
+  local L = function(a, b) tt:AddDoubleLine(a, b, 0.8, 0.8, 0.8, 1, 1, 1) end
+  if row.kind == "receipt" then
+    L("Receipt", row.writCost and ("15 Favor at %s each = %s"):format(ns.Money(row.favorPrice), ns.Money(row.writCost)) or "Favor price not known yet (see the Favor view)")
+    L("Empty crate", row.itemCost and (("%s (%s, cheapest on the auction house)"):format(ns.Money(row.itemCost), row.crateName or "?")) or "no crate price yet")
+    L("Reputation", "50, plus 1 silver, no daily limit")
+    if row.locked then tt:AddLine("Receipts are sold at Friendly. Buy them from the Uncertified Scribe at your camp.", 1, 0.4, 0.4, true) end
+    tt:AddLine("A receipt turns any empty Waylaid Crate into a Notarized Shipping Container worth 50 reputation.", 0.8, 0.8, 0.8, true)
+    return
+  end
+  local o = row.order
+  if row.kind == "sealed" then
+    L("Opens into", ("a random %s order"):format(row.tier))
+    L("Average item cost", row.itemCost and (("%s (%d of %d orders priced)"):format(ns.Money(row.itemCost), row.priced or 0, row.known or 0)) or "no order prices yet")
+    tt:AddLine("Weighted by the orders GoldHound has seen this tier open into; each known order counts at least once.", 0.8, 0.8, 0.8, true)
+  elseif o then
+    L("Wants", ("%d %s"):format(o.qty or 1, o.item) .. (o.learned and "" or (o.qty == 1 and " |cff9d9d9d(quantity from guides)|r" or "")))
+    if o.profession then L("Made by", ("%s (%d)"):format(o.profession, o.skill or 0)) end
+    if o.customer then L("Customer", ("%s, %s"):format(o.customer, o.zone or "?")) end
+    L("Item", row.itemCost and (ns.Money(row.itemCost) .. "  |cff9d9d9d" .. ns.Commerce.SourceText({ source = row.source, detail = row.detail }) .. "|r") or "no price yet")
+  end
+  L("Writ", row.have > 0 and ("held (%d)"):format(row.have) or (row.writPrice and (ns.Money(row.writPrice) .. (row.writListed and "" or " (last seen)")) or "not listed"))
+  L("Coin pouch", "about " .. ns.Money(row.pouch or 0) .. ", taken off the cost")
+  if row.net and row.rep then L("Per reputation", ("%s / %d = %s"):format(ns.Money(row.net), row.rep, ns.Money(row.perRep))) end
+  if row.net and row.net < 0 then tt:AddLine("The coin pouch is worth more than this costs: delivering it makes gold.", 0.4, 1, 0.4, true) end
+  if row.done then tt:AddLine("Already delivered today on this character; the order resets with the daily quests.", 1, 0.4, 0.4, true) end
+end
+
+local COMMERCE_VIEWS = { { id = "favor", label = "Favor" }, { id = "rep", label = "Reputation" }, { id = "recipes", label = "Recipes" } }
+
+local RECIPE_COLUMNS = {
+  { label = "Recipe", width = 184, item = true, text = function(r) return r.link or r.product end, value = function(r) return r.product end },
+  { label = "Prof", width = 62, text = function(r) return r.prof end, value = function(r) return r.prof end },
+  { label = "Skill", width = 34, align = "RIGHT", text = function(r) return tostring(r.skill or "?") end, value = function(r) return r.skill or 0 end },
+  { label = "Favor", width = 40, align = "RIGHT", text = function(r) return tostring(r.favor or "?") end, value = function(r) return r.favor or 0 end },
+  { label = "Cost", width = 70, align = "RIGHT", text = function(r) return Money(r.cost) end, value = function(r) return r.cost or math.huge end },
+  { label = "Craft", width = 64, align = "RIGHT", text = function(r) return Money(r.craftCost) end, value = function(r) return r.craftCost or math.huge end },
+  { label = "Sells for", width = 64, align = "RIGHT", text = function(r) if r.bop then return GREY .. "BoP" .. R end return Money(r.sale) end, value = function(r) return r.sale or 0 end },
+  { label = "Profit", width = 64, align = "RIGHT", text = function(r) if r.bop then return "" end return ProfitText(r.profit) end, value = function(r) return r.profit or -math.huge end },
+  { label = "Sales/day", width = 58, align = "RIGHT", text = function(r) if r.bop then return "" end return ns.Pricing.RateText(r.rate) end, value = function(r) return r.rate or -1 end },
+  { label = "Payback", width = 66, align = "RIGHT", text = function(r) if r.known then return GREY .. "known" .. R end if r.bop then return GREY .. "own use" .. R end return r.payback and ns.Commerce.DaysText(r.payback) or Unknown() end, value = function(r) return r.known and 1e12 or r.bop and 1e11 or r.payback or 1e10 end },
+  { label = "Status", width = 124, text = function(r) return r.ready and ("|cff60ff60" .. r.status .. R) or r.status end, value = function(r) return r.status end },
+}
+
+local function RecipeTooltip(row, tt)
+  local L = function(a, b) tt:AddDoubleLine(a, b, 0.8, 0.8, 0.8, 1, 1, 1) end
+  L("Recipe", row.name .. (row.fromVendor and "" or " |cff9d9d9d(from guides; open the vendor to confirm)|r"))
+  L("Requires", ("%s %d"):format(row.prof, row.skill or 0) .. (row.rep and (", " .. row.rep .. (row.repGuessed and " |cff9d9d9d(guessed from price)|r" or "")) or ""))
+  L("Favor", row.favor and (("%d, about %s"):format(row.favor, row.favorGold and ns.Money(row.favorGold) or "?")) or "?")
+  if row.rep and row.repGold then
+    local plan = row.repPlan
+    L("Reputation route", row.repGold == 0 and "already there" or (ns.Money(row.repGold) .. (plan and (" (%d writs, %d receipts)"):format(plan.writs, plan.receipts) or "") .. (row.repComplete and "" or " |cffff6060not enough options listed|r")))
+  end
+  if row.cost then L("Cost to own", ns.Money(row.cost)) end
+  tt:AddLine(" ")
+  if row.craft then
+    L("Materials (" .. (row.reagentSource or "?") .. ")", row.craftCost and ns.Money(row.craftCost) or "?")
+    for _, part in ipairs(row.craft.reagents or {}) do
+      local info = ns.ItemInfo(part.item)
+      L(("  %d %s"):format(part.qty, info and info.name or ("item " .. part.item)), part.unit and (ns.Money(part.unit * part.qty) .. "  |cff9d9d9d" .. ns.Commerce.SourceText({ source = part.source, detail = part.detail }) .. "|r") or "?")
+    end
+    if not row.craftComplete then tt:AddLine("Some materials are not identified yet; open the profession window or scan the auction house.", 1, 0.4, 0.4, true) end
+  else
+    tt:AddLine("Materials unknown: open the vendor (recipe tooltip) or your profession window.", 1, 0.4, 0.4, true)
+  end
+  if row.bop then
+    tt:AddLine("The product binds on pickup, so it cannot be sold: this recipe is for your own use.", 0.8, 0.8, 0.8, true)
+  elseif row.sale then
+    L("Sells for (after cut and deposit)", ns.Money(row.net))
+    L("Profit per craft", row.profit and ProfitText(row.profit) or "?")
+    L("Sales a day", ns.Pricing.RateText(row.rate))
+    L("Daily profit", row.daily and ProfitText(row.daily) or "?")
+    if row.payback then L("Payback", ns.Commerce.DaysText(row.payback)) end
+    tt:AddLine("Daily profit assumes you supply the market's whole sale rate; with other sellers it takes longer.", 0.8, 0.8, 0.8, true)
+  else
+    tt:AddLine("No auction house price yet for the product.", 0.8, 0.8, 0.8, true)
+  end
+  if row.learner then L("Can learn", ("%s (%d)"):format(row.learner.name, row.learner.skill)) end
+end
+
+local function CommerceQty()
+  return math.max(1, math.floor(tonumber(state.commerceQty) or 1))
+end
+
+-- Buy and Fill buttons for the Commerce rows, using the quantity box.
+local function CrateActions(rows)
+  local n = CommerceQty()
+  for _, r in ipairs(rows) do
+    r.action = { label = "Buy " .. n, enabled = r.crateCost ~= nil, fn = function(row) ns.Commerce.BuyCrates(row, CommerceQty()) end,
+      tip = "Buy this many crates on the auction house." }
+    r.action2 = { label = "Fill " .. n, enabled = r.best ~= nil and r.best.cost ~= nil, fn = function(row) ns.Commerce.FillCrates(row, CommerceQty()) end,
+      tip = "Get the cheapest fill for this many crates: bought on the auction house, or added to the Plan tab when crafting it is cheaper." }
+  end
+  return rows
+end
+
+local function RepActions(rows)
+  local n = CommerceQty()
+  for _, r in ipairs(rows) do
+    if r.kind == "receipt" then
+      r.action = { label = "Crate " .. n, enabled = r.itemCost ~= nil, fn = function(row) ns.Commerce.BuyWrits(row, CommerceQty()) end,
+        tip = "Buy this many of the cheapest empty crate for receipts. Receipts themselves are bought with Favor from the Uncertified Scribe." }
+      r.action2 = nil
+    else
+      r.action = { label = "Buy " .. n, enabled = r.writPrice ~= nil, fn = function(row) ns.Commerce.BuyWrits(row, CommerceQty()) end,
+        tip = "Buy this many of this writ on the auction house." }
+      r.action2 = r.kind == "writ" and { label = "Fill " .. n, enabled = r.itemCost ~= nil, fn = function(row) ns.Commerce.FillWrits(row, CommerceQty()) end,
+        tip = "Get what this many of the order needs: bought on the auction house, or added to the Plan tab when crafting it is cheaper." } or nil
+    end
+  end
+  return rows
+end
+
 local TABS = {
   { id = "opps", label = "Opportunities", columns = OPP_COLUMNS, sort = 6,
     rows = function() return ns.Analysis.Opportunities(state.filter) end,
@@ -310,6 +476,24 @@ local TABS = {
       tt:AddLine(" ")
       tt:AddLine("Right-click to mark done or undo. Steps also vanish by themselves once inventory shows they are complete.", 0.8, 0.8, 0.8, true)
     end },
+  { id = "commerce", label = "Commerce", noRefresh = true,
+    views = {
+      favor = { columns = COMMERCE_COLUMNS, sort = 7, sortAsc = true,
+        rows = function() return CrateActions(ns.Commerce.CrateRows()) end,
+        footer = function() return ns.Commerce.Footer() end,
+        empty = "No crates known.",
+        tooltip = CommerceTooltip },
+      recipes = { columns = RECIPE_COLUMNS, sort = 10, sortAsc = true,
+        rows = function() return (ns.Commerce.RecipeRows()) end,
+        footer = function() return ns.Commerce.RecipeFooter() end,
+        empty = "No recipes for your professions. Open a profession window on each character so GoldHound knows them.",
+        tooltip = RecipeTooltip },
+      rep = { columns = REP_COLUMNS, sort = 7, sortAsc = true,
+        rows = function() return RepActions((ns.Commerce.RepRows())) end,
+        footer = function() return ns.Commerce.RepFooter() end,
+        empty = "Nothing to deliver yet.",
+        tooltip = RepTooltip },
+    } },
   { id = "settings", label = "Settings", columns = {}, sort = nil, settings = true,
     rows = function() return {} end, empty = "" },
 }
@@ -342,7 +526,16 @@ local FILTERS = {
 }
 
 local function CurrentTab()
-  for _, t in ipairs(TABS) do if t.id == state.tab then return t end end
+  for _, t in ipairs(TABS) do
+    if t.id == state.tab then
+      if t.views then
+        -- Tabs with views (Commerce) take their columns and rows from the current view.
+        local v = t.views[state.commerceView] or t.views[COMMERCE_VIEWS[1].id]
+        for k, val in pairs(v) do t[k] = val end
+      end
+      return t
+    end
+  end
   return TABS[1]
 end
 
@@ -566,6 +759,24 @@ local function CreateRow(parent, index)
   row.button:SetScript("OnClick", function()
     if row.data and row.data.action then row.data.action.fn(row.data) end
   end)
+  row.button2 = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+  row.button2:SetSize(58, 19)
+  row.button2:Hide()
+  row.button2:SetScript("OnClick", function()
+    if row.data and row.data.action2 then row.data.action2.fn(row.data) end
+  end)
+  for _, key in ipairs({ "button", "button2" }) do
+    local b, actionKey = row[key], key == "button" and "action" or "action2"
+    b:SetScript("OnEnter", function(self)
+      local a = row.data and row.data[actionKey]
+      if a and a.tip then
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(a.tip, 1, 1, 1, 1, true)
+        GameTooltip:Show()
+      end
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
   row.refresh = CreateFrame("Button", nil, row)
   row.refresh:SetSize(16, 16)
   row.refresh:SetPoint("RIGHT", row, "RIGHT", -2, 0)
@@ -681,6 +892,10 @@ local function LayoutColumns(columns)
         row.button:ClearAllPoints()
         row.button:SetPoint("LEFT", row, "LEFT", rx + 2, 0)
         cell:Hide()
+      elseif col.button2 then
+        row.button2:ClearAllPoints()
+        row.button2:SetPoint("LEFT", row, "LEFT", rx + 2, 0)
+        cell:Hide()
       else
         cell:Show()
       end
@@ -795,6 +1010,34 @@ local function Build()
     b:SetScript("OnClick", function() state.filter = f.id; state.offset = 0; UI.Refresh() end)
     filterButtons[f.id] = b
   end
+
+  frame.viewButtons = {}
+  for i, v in ipairs(COMMERCE_VIEWS) do
+    local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    b:SetSize(100, 20)
+    b:SetPoint("TOPLEFT", 14 + (i - 1) * 104, -70)
+    b:SetText(v.label)
+    b:SetScript("OnClick", function() state.commerceView = v.id; state.offset = 0; state.sortIndex = nil; UI.Refresh() end)
+    frame.viewButtons[v.id] = b
+  end
+
+  frame.qtyLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  frame.qtyLabel:SetPoint("TOPLEFT", 14 + #COMMERCE_VIEWS * 104 + 12, -74)
+  frame.qtyLabel:SetText("Quantity:")
+  frame.qtyBox = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+  frame.qtyBox:SetSize(40, 20)
+  frame.qtyBox:SetPoint("LEFT", frame.qtyLabel, "RIGHT", 8, 0)
+  frame.qtyBox:SetAutoFocus(false)
+  frame.qtyBox:SetNumeric(true)
+  frame.qtyBox:SetMaxLetters(3)
+  frame.qtyBox:SetText("1")
+  frame.qtyBox:SetScript("OnTextChanged", function(self, user)
+    if not user then return end
+    state.commerceQty = tonumber(self:GetText()) or 1
+    ns.Debounce("ui-refresh", 0.3, function() UI.Refresh() end)
+  end)
+  frame.qtyBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  frame.qtyBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 
   frame.shopLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   frame.shopLabel:SetPoint("TOPLEFT", 14, -74)
@@ -1202,6 +1445,13 @@ function UI.Refresh()
     b:SetShown(showFilters)
     if id == state.filter then b:LockHighlight() else b:UnlockHighlight() end
   end
+  local showQty = tab.views ~= nil and state.commerceView ~= "recipes"
+  frame.qtyLabel:SetShown(showQty)
+  frame.qtyBox:SetShown(showQty)
+  for id, b in pairs(frame.viewButtons) do
+    b:SetShown(tab.views ~= nil)
+    if id == (state.commerceView or COMMERCE_VIEWS[1].id) then b:LockHighlight() else b:UnlockHighlight() end
+  end
   local showPlan = tab.id == "plan"
   frame.shopLabel:SetShown(showPlan)
   frame.clearShop:SetShown(showPlan)
@@ -1237,7 +1487,7 @@ function UI.Refresh()
     return
   end
   if tab.chart then UI.DrawWorth() end
-  if state.sortIndex == nil or state.sortIndex > #tab.columns then state.sortIndex = tab.sort; state.sortDesc = true end
+  if state.sortIndex == nil or state.sortIndex > #tab.columns then state.sortIndex = tab.sort; state.sortDesc = not tab.sortAsc end
   local ok, list = pcall(tab.rows)
   if not ok then
     geterrorhandler()(list)
@@ -1296,8 +1546,10 @@ function UI.Render()
   frame.slider:SetShown(maxOffset > 0)
   local ready = RefreshReady()
   local hasButton = false
+  local hasButton2 = false
   for _, col in ipairs(tab.columns) do
     if col.button then hasButton = true end
+    if col.button2 then hasButton2 = true end
   end
   for i, row in ipairs(rows) do
     local data = i > skip and list[state.offset + i - skip] or nil
@@ -1305,10 +1557,20 @@ function UI.Render()
     if data then
       -- Tabs without an action column must not keep the previous tab's button.
       if not hasButton then row.button:Hide() end
+      if not hasButton2 then row.button2:Hide() end
       for c, col in ipairs(tab.columns) do
         if col.text then
           local ok, text = pcall(col.text, data)
           row.cells[c]:SetText(ok and tostring(text or "") or "?")
+        end
+        if col.button2 then
+          if data.action2 then
+            row.button2:SetText(data.action2.label)
+            row.button2:SetEnabled(data.action2.enabled ~= false)
+            row.button2:Show()
+          else
+            row.button2:Hide()
+          end
         end
         if col.button then
           if data.action then
@@ -1508,6 +1770,9 @@ ns.On("BUY_STATUS", function(text)
 end)
 ns.On("ANALYSIS_DIRTY", function() ns.Debounce("ui-refresh", 0.2, function() UI.Refresh() end) end)
 ns.On("INVENTORY_UPDATED", function() if state.tab == "plan" then ns.Debounce("ui-refresh", 0.1, function() UI.Refresh() end) end end)
+for _, ev in ipairs({ "INVENTORY_UPDATED", "COMMERCE_UPDATED" }) do
+  ns.On(ev, function() if state.tab == "commerce" then ns.Debounce("ui-refresh", 0.2, function() UI.Refresh() end) end end)
+end
 ns.On("PLAN_CHANGED", function() if state.tab == "plan" then ns.Debounce("ui-refresh", 0.1, function() UI.Refresh() end) end end)
 ns.On("LISTING_BOUGHT", function() if state.tab == "plan" then ns.Debounce("ui-refresh", 1.0, function() UI.Refresh() end) end end)
 ns.On("AH_OPEN", function() if frame then UI.Refresh() end end)
