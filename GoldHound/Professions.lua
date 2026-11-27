@@ -44,6 +44,8 @@ local function RecordUnlearned(recipeID, info, profName)
     name = schematic.name or info.name, prof = profName, out = schematic.outputItemID,
     qmin = schematic.quantityMin or 1, qmax = schematic.quantityMax or schematic.quantityMin or 1,
     reagents = reagents, complete = complete, t = time(),
+    -- Where it goes grey, for levelling plans that consider buying it.
+    g = type(info.maxTrivialLevel) == "number" and info.maxTrivialLevel > 0 and info.maxTrivialLevel or nil,
   }
   return true
 end

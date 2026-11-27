@@ -178,6 +178,19 @@ local LEVEL_COLUMNS = {
   { label = "", width = 62, button = true },
 }
 
+-- The Levelling tab's "Buy recipes" view: recipes on the auction house that
+-- make the plan cheaper.
+local LEVEL_RECIPE_COLUMNS = {
+  { label = "Recipe", width = 230, item = true, text = function(r) return r.link or r.name or "?" end, value = function(r) return r.name or "" end },
+  { label = "Learn", width = 46, align = "RIGHT", text = function(r) return tostring(r.learnAt or "?") end, value = function(r) return r.learnAt or 0 end },
+  { label = "Price", width = 80, align = "RIGHT", text = function(r) return Money(r.price) end, value = function(r) return r.price or 0 end },
+  { label = "Used for", width = 80, align = "RIGHT", text = function(r) return r.from and ("%d-%d"):format(r.from, r.to) or GREY .. "unused" .. R end, value = function(r) return r.from or 0 end },
+  { label = "Extra points", width = 80, align = "RIGHT", text = function(r) return (r.extraPoints or 0) > 0 and ("+" .. r.extraPoints) or "" end, value = function(r) return r.extraPoints or 0 end },
+  { label = "Saves", width = 90, align = "RIGHT", text = function(r) return ProfitText(r.saving) end, value = function(r) return r.saving or 0 end },
+  { label = "Colours", width = 80, text = function(r) return r.estimated and (GREY .. "estimated" .. R) or "seen" end, value = function(r) return r.estimated and 1 or 0 end },
+  { label = "", width = 62, button = true },
+}
+
 -- The character and profession the Levelling tab is planning for.
 local function LevelOption()
   local options = ns.Levelling.Options()
@@ -199,6 +212,11 @@ function UI.LevelRows()
   state.levelOption, state.levelPlan = opt, nil
   if not opt then return {} end
   local target = state.level.target or opt.max
+  if state.level.mode == "recipes" then
+    local buys = ns.Levelling.RecipeBuys(opt.charKey, opt.prof, target)
+    state.levelPlan, state.levelBuys = buys.base, buys
+    return ns.Levelling.RecipeBuyRows(buys)
+  end
   local plan = ns.Levelling.Plan(opt.charKey, opt.prof, target)
   state.levelPlan = plan
   if state.level.mode == "all" then
@@ -449,9 +467,17 @@ local TABS = {
   { id = "level", label = "Levelling", columns = LEVEL_COLUMNS, sort = nil, level = true,
     rows = function() return UI.LevelRows() end,
     empty = "Nothing to plan. Pick a character and profession above. Open that profession window once on the character so recipe colours are known, and scan the auction house for material prices.",
-    footer = function() return state.levelPlan and ns.Levelling.Summary(state.levelPlan, state.levelOption) or "No professions recorded yet. Open a profession window on each character." end,
+    footer = function()
+      if state.level.mode == "recipes" and state.levelBuys then return ns.Levelling.RecipeBuySummary(state.levelBuys, state.levelOption) end
+      return state.levelPlan and ns.Levelling.Summary(state.levelPlan, state.levelOption) or "No professions recorded yet. Open a profession window on each character."
+    end,
     tooltip = function(row, tt)
       for _, line in ipairs(row.lines or {}) do tt:AddDoubleLine(line[1], line[2], 0.8, 0.8, 0.8, 1, 1, 1) end
+      if row.recipeBuy then
+        tt:AddLine(" ")
+        tt:AddLine("Saves is how much cheaper the whole plan gets with this recipe, after paying for it. Recipes are picked one at a time, each counting the ones above it. Buy buys the cheapest listing (at the auction house).", 0.8, 0.8, 0.8, true)
+        return
+      end
       if row.netTotal then tt:AddDoubleLine("Net for this step", NetText(row.netTotal), 0.8, 0.8, 0.8, 1, 1, 1) end
       tt:AddLine(" ")
       tt:AddLine(("Add puts %d craft%s of this in the Plan tab, which lists the materials to buy."):format(row.addCrafts or 1, (row.addCrafts or 1) == 1 and "" or "s"), 0.8, 0.8, 0.8, true)
@@ -528,6 +554,10 @@ local FILTERS = {
 local function CurrentTab()
   for _, t in ipairs(TABS) do
     if t.id == state.tab then
+      if t.level then
+        -- The Levelling tab's "Buy recipes" view has its own columns.
+        t.columns = state.level.mode == "recipes" and LEVEL_RECIPE_COLUMNS or LEVEL_COLUMNS
+      end
       if t.views then
         -- Tabs with views (Commerce) take their columns and rows from the current view.
         local v = t.views[state.commerceView] or t.views[COMMERCE_VIEWS[1].id]
@@ -1093,17 +1123,27 @@ local function Build()
   frame.levelTarget:SetScript("OnEditFocusLost", ApplyTarget)
   frame.levelTarget:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
   frame.levelModes = {}
-  for i, m in ipairs({ { id = "plan", label = "Plan" }, { id = "all", label = "All recipes" } }) do
+  local previousMode
+  for i, m in ipairs({ { id = "plan", label = "Plan", width = 60 }, { id = "all", label = "All recipes", width = 86 }, { id = "recipes", label = "Buy recipes", width = 92 } }) do
     local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    b:SetSize(m.id == "all" and 86 or 60, 20)
-    b:SetPoint("LEFT", i == 1 and frame.levelTarget or frame.levelModes.plan, "RIGHT", i == 1 and 12 or 4, 0)
+    b:SetSize(m.width, 20)
+    b:SetPoint("LEFT", previousMode or frame.levelTarget, "RIGHT", i == 1 and 12 or 4, 0)
+    previousMode = b
+    if m.id == "recipes" then
+      b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+        GameTooltip:SetText("Recipes on the auction house (last scan) that would make this levelling plan cheaper, or take it further, after paying for them.", 1, 1, 1, 1, true)
+        GameTooltip:Show()
+      end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
     b:SetText(m.label)
     b:SetScript("OnClick", function() state.level.mode = m.id; state.offset = 0; state.sortIndex = nil; UI.Refresh() end)
     frame.levelModes[m.id] = b
   end
   frame.levelAdd = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
   frame.levelAdd:SetSize(120, 20)
-  frame.levelAdd:SetPoint("LEFT", frame.levelModes.all, "RIGHT", 12, 0)
+  frame.levelAdd:SetPoint("LEFT", frame.levelModes.recipes, "RIGHT", 12, 0)
   frame.levelAdd:SetText("Add all to Plan")
   frame.levelAdd:SetScript("OnClick", function() UI.AddLevelPlan() end)
   frame.levelAdd:SetScript("OnEnter", function(self)
@@ -1467,7 +1507,7 @@ function UI.Refresh()
   frame.levelDrop:SetShown(showLevel)
   frame.levelTargetLabel:SetShown(showLevel)
   frame.levelTarget:SetShown(showLevel)
-  frame.levelAdd:SetShown(showLevel)
+  frame.levelAdd:SetShown(showLevel and state.level.mode ~= "recipes")
   for id, b in pairs(frame.levelModes) do
     b:SetShown(showLevel)
     if id == state.level.mode then b:LockHighlight() else b:UnlockHighlight() end

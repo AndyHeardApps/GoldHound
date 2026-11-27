@@ -142,6 +142,7 @@ end
 
 -- Expected skill points from one craft at a skill level.
 local function Points(c, skill)
+  if c.learnAt and skill < c.learnAt then return 0 end
   return CHANCE[ColourAt(c, skill)] * c.pts
 end
 
@@ -166,9 +167,16 @@ end
 -- The plan: for each point from the current skill to the target, the recipe
 -- with the lowest net cost per expected point, merged into steps.
 -- Returns { skill, target, steps, gap, crafts, mats, value, net, candidates, stale }.
-function L.Plan(charKey, prof, target)
+function L.Plan(charKey, prof, target, extra, known)
   local skill = ns.Chars.Skill(charKey, prof)
-  local cands, stale = L.Candidates(charKey, prof)
+  local cands, stale
+  if known then cands, stale = known.cands, known.stale else cands, stale = L.Candidates(charKey, prof) end
+  if extra and #extra > 0 then
+    local all = {}
+    for _, c in ipairs(cands) do table.insert(all, c) end
+    for _, c in ipairs(extra) do table.insert(all, c) end
+    cands = all
+  end
   target = math.max(target or 0, skill)
   local plan = { skill = skill, target = target, steps = {}, crafts = 0, mats = 0, value = 0, net = 0, candidates = cands, stale = stale }
   local s = skill
@@ -314,4 +322,185 @@ function L.Summary(plan, option)
   if plan.gap then text = text .. (" No known recipe gives a point past %d; learn more recipes."):format(plan.gap) end
   if plan.stale > 0 then text = text .. (" %d recipes lack colour data; open the profession window on this character."):format(plan.stale) end
   return text
+end
+
+-------------------------------------------------------------------------------
+-- Recipes on the auction house that make levelling cheaper.
+--
+-- Every recipe item listed for the profession that the character does not
+-- know, and that could still give points before the target, is tried as an
+-- extra recipe in the plan (usable from the skill it is learned at). The one
+-- that saves the most, after paying for it, is taken, and the search repeats
+-- with it included, so the suggestions work together. A recipe that lets the
+-- plan go further than known recipes can is always worth listing.
+--
+-- Colours come from the profession window when it has shown the recipe
+-- (unlearned recipes record where they go grey). Otherwise they are estimated
+-- from the skill the recipe is learned at: grey about 35 points later.
+-------------------------------------------------------------------------------
+local GREY_AFTER_LEARN = 35
+local MAX_PICKS = 4
+
+local function KnowsProduct(charKey, prof, product)
+  for _, r in pairs(ns.db.recipes or {}) do
+    if r.prof == prof and r.name == product and r.chars and r.chars[charKey] then return true end
+  end
+  return false
+end
+
+-- A plan candidate for a recipe item, or nil when it cannot be costed.
+local function RecipeItemCandidate(itemID, parsed, listing)
+  local schematic = ns.Recipes.Schematic(parsed)
+  local r = { name = parsed.product, prof = parsed.prof }
+  if schematic then
+    r.reagents, r.qmin, r.qmax, r.out = schematic.reagents, schematic.qmin, schematic.qmax, schematic.out
+  else
+    r.reagents, r.qmin, r.qmax = {}, 1, 1
+    for _, x in ipairs(parsed.reagents or {}) do
+      local id = ns.ItemIDByName(x.name)
+      if not id then return nil end
+      table.insert(r.reagents, { id, x.qty })
+    end
+    r.out = ns.ItemIDByName(parsed.product)
+  end
+  if #r.reagents == 0 then return nil end
+  if ns.Cooldowns.Duration(r) then return nil end -- one craft per cooldown is no way to level
+  local learnAt = parsed.skill or 0
+  local g = schematic and schematic.g
+  if not g and schematic and schematic.chars then
+    -- Another of your characters knows it: its grey level is recorded.
+    for _, entry in pairs(schematic.chars) do
+      if type(entry) == "table" and entry.g and entry.g > 0 then g = entry.g break end
+    end
+  end
+  local estimated = not g
+  g = g or (learnAt + GREY_AFTER_LEARN)
+  local Y, E, G, yExact, eExact = Thresholds(r, { g = g })
+  if not Y then return nil end
+  local cost = ns.Pricing.RecipeCost(r)
+  if not cost or not cost.complete then return nil end
+  local value, source, unit, rate = ProductValue(r)
+  return {
+    recipeID = nil, recipeItem = itemID, r = r, cost = cost, value = value, source = source, unit = unit, rate = rate,
+    net = cost.total - value, Y = Y, E = E, G = G, yExact = yExact and not estimated, eExact = eExact and not estimated,
+    pts = 1, learnAt = learnAt, estimated = estimated, held = {}, listing = listing, price = listing.unit,
+  }
+end
+
+-- Recipe items listed now, cheapest listing each, for a profession.
+local function ListedRecipes(prof)
+  local out = {}
+  for _, agg in pairs(ns.scan and ns.scan.byKey or {}) do
+    local _, _, _, _, _, classID = C_Item.GetItemInfoInstant(agg.itemID)
+    if classID == ns.Data.CLASS_RECIPE then
+      local best
+      for _, l in ipairs(agg.listings or {}) do
+        if l.buyout > 0 and not ns.Pricing.IsMine(l.owner) and (not best or l.unit < best.unit) then best = l end
+      end
+      if best then
+        local parsed = ns.Recipes.Parse(agg.itemID)
+        if parsed and parsed.prof == prof and parsed.product then
+          table.insert(out, { itemID = agg.itemID, parsed = parsed, listing = best })
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function Reached(plan) return plan.gap or plan.target end
+
+-- Recipes worth buying to level `prof` on `charKey` to `target`.
+-- Returns { picks = { {c, saving, extraPoints, from, to} }, base, final, considered }.
+function L.RecipeBuys(charKey, prof, target)
+  local known = {}
+  known.cands, known.stale = L.Candidates(charKey, prof)
+  local base = L.Plan(charKey, prof, target, nil, known)
+  local result = { picks = {}, base = base, final = base, considered = 0 }
+  local pool = {}
+  for _, x in ipairs(ListedRecipes(prof)) do
+    local p = x.parsed
+    if not KnowsProduct(charKey, prof, p.product) and (p.skill or 0) < base.target then
+      local c = RecipeItemCandidate(x.itemID, p, x.listing)
+      -- Useful only if it is not grey already at the current skill.
+      if c and c.G > base.skill then table.insert(pool, c) end
+    end
+  end
+  result.considered = #pool
+  local chosen, current, spent = {}, base, 0
+  for _ = 1, MAX_PICKS do
+    local best, bestPlan, bestSaving, bestExtra
+    for _, c in ipairs(pool) do
+      if not c.picked then
+        local trial = {}
+        for _, x in ipairs(chosen) do table.insert(trial, x) end
+        table.insert(trial, c)
+        local plan = L.Plan(charKey, prof, target, trial, known)
+        local extra = Reached(plan) - Reached(current)
+        local saving = current.net - plan.net - c.price
+        -- Going further beats saving; among equals, the bigger saving wins.
+        local better = not best or extra > bestExtra or (extra == bestExtra and saving > bestSaving)
+        if (extra > 0 or saving > 0) and better then
+          best, bestPlan, bestSaving, bestExtra = c, plan, saving, extra
+        end
+      end
+    end
+    if not best then break end
+    best.picked = true
+    table.insert(chosen, best)
+    spent = spent + best.price
+    -- Where the plan uses it.
+    local from, to
+    for _, step in ipairs(bestPlan.steps) do
+      if step.c == best then from = from or step.from; to = step.to end
+    end
+    table.insert(result.picks, { c = best, saving = bestSaving, extraPoints = bestExtra, from = from, to = to })
+    current = bestPlan
+  end
+  result.final, result.spent = current, spent
+  return result
+end
+
+-- Rows for the "Buy recipes" view.
+function L.RecipeBuyRows(buys)
+  local rows = {}
+  for i, pick in ipairs(buys.picks) do
+    local c = pick.c
+    local info = ns.ItemInfo(c.recipeItem)
+    local lines = {
+      { "Teaches", c.r.name },
+      { "Learned at", tostring(c.learnAt) },
+      { "Used for", pick.from and ("points %d to %d"):format(pick.from, pick.to) or "not used in the final plan" },
+      { "Recipe price", ns.Money(c.price) },
+    }
+    if pick.extraPoints > 0 then table.insert(lines, { "Lets you reach", ("%d more points than known recipes"):format(pick.extraPoints) }) end
+    table.insert(lines, { "Saves", pick.saving >= 0 and ns.Money(pick.saving) or ("costs %s more"):format(ns.Money(-pick.saving)) })
+    for _, line in ipairs(Lines(c, math.max(buys.base.skill, c.learnAt))) do table.insert(lines, line) end
+    if c.estimated then
+      table.insert(lines, { "Colours", "estimated from the learn skill; open the profession window to see the real ones" })
+    end
+    local l = c.listing
+    table.insert(rows, {
+      cat = "recipe", recipeBuy = true, n = i, itemID = c.recipeItem, link = info and info.link or l.link, name = info and info.name or c.r.name,
+      icon = info and info.icon or l.icon, learnAt = c.learnAt, price = c.price, from = pick.from, to = pick.to,
+      saving = pick.saving, extraPoints = pick.extraPoints, estimated = c.estimated, lines = lines,
+      action = { label = "Buy", fn = function() ns.Buy.Listing(l) end },
+    })
+  end
+  return rows
+end
+
+function L.RecipeBuySummary(buys, option)
+  local who = option and (option.charName .. ", " .. option.prof) or ""
+  if #buys.picks == 0 then
+    if buys.considered == 0 then
+      return ("%s: no recipes for this profession on the auction house in the last scan that you could use."):format(who)
+    end
+    return ("%s: none of the %d recipes listed would make levelling cheaper."):format(who, buys.considered)
+  end
+  local base, final = buys.base, buys.final
+  local text = ("%s: buying %d recipe%s for %s changes the plan from %s %s to %s %s"):format(who, #buys.picks, #buys.picks == 1 and "" or "s",
+    ns.Money(buys.spent), base.net < 0 and "profit" or "cost", ns.Money(math.abs(base.net)), final.net < 0 and "profit" or "cost", ns.Money(math.abs(final.net)))
+  if Reached(final) > Reached(base) then text = text .. (", and reaches %d instead of %d"):format(Reached(final), Reached(base)) end
+  return text .. "."
 end

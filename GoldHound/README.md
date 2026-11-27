@@ -224,6 +224,20 @@ below grey, the spacing most recipes use. Estimated thresholds are marked with
 "~" in the tooltip. Opening the profession window at new skill levels tightens
 them, and colours are only known for characters that have opened the window.
 
+### Buying recipes to level cheaper
+
+The **Buy recipes** button on the Levelling tab lists recipes on the auction
+house (from the last scan) that make the plan cheaper, or let it go further
+than the recipes you know. Each one is tried in the plan from the skill it is
+learned at; **Saves** is how much cheaper the whole plan gets after paying
+for the recipe. Recipes are picked one at a time, each counting the ones
+above it, so the list works as a set. **Buy** buys the cheapest listing.
+
+Colours come from the profession window when it has shown the recipe (or
+another of your characters knows it); otherwise they are estimated from the
+skill it is learned at and marked as such. Cooldown recipes are never
+suggested.
+
 ## Sale rates
 
 The game never reports how fast items sell, so GoldHound infers it:
