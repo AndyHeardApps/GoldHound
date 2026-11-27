@@ -384,6 +384,7 @@ local function RecipeTooltip(row, tt)
       local info = ns.ItemInfo(part.item)
       L(("  %d %s"):format(part.qty, info and info.name or ("item " .. part.item)), part.unit and (ns.Money(part.unit * part.qty) .. "  |cff9d9d9d" .. ns.Commerce.SourceText({ source = part.source, detail = part.detail }) .. "|r") or "?")
     end
+    for _, line in ipairs(ns.Pricing.StationLines(row.craft)) do L(line[1], line[2]) end
     if not row.craftComplete then tt:AddLine("Some materials are not identified yet; open the profession window or scan the auction house.", 1, 0.4, 0.4, true) end
   else
     tt:AddLine("Materials unknown: open the vendor (recipe tooltip) or your profession window.", 1, 0.4, 0.4, true)
@@ -535,6 +536,7 @@ local SETTINGS = {
   { key = "floorDepth", label = "Floor depth (units)", kind = "number", hint = "A price counts as the market floor once this many units are available at or below it, so a lone cheap listing is skipped. Small markets use 5% of the units listed instead." },
   { key = "outlierRatio", label = "Low floor warning %", kind = "percent", hint = "A floor below this percentage of the typical price (the median floor over recent scans) is marked as unusually low." },
   { key = "resetDiscount", label = "Reset discount %", kind = "percent", hint = "Cheap listings must be this far below the price history to count as a reset." },
+  { key = "stationCrafts", label = "Crafts per station", kind = "number", hint = "Some Forever recipes need a camp station nearby (Alchemy Laboratory, Fermenter). One placement serves many crafts, so each craft is charged the station's price divided by this number." },
   { key = "maxSellDays", label = "Max days to sell", kind = "number", hint = "A flip, reset or snipe must sell within this many days at the current sale rate, counting the cheaper stock other sellers have listed ahead of you." },
   { key = "allowUnknownRate", label = "Allow unknown sale rate", kind = "toggle", hint = "Also suggest flips, resets and snipes for items whose sale rate is not known yet. Off by default: an item with no observed sales usually does not sell." },
   { key = "maxDecline", label = "Reset max decline %/day", kind = "percent", hint = "A reset bets on the price recovering. When the price trend is falling faster than this a day, the low price is the new market, not a dip, and the reset is skipped." },

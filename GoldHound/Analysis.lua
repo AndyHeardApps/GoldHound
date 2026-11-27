@@ -876,6 +876,7 @@ function A.Crafts()
               local have = held[p.item] or 0
               table.insert(lines, { ("  %s x%d (%s)%s"):format(mi and mi.name or ("item " .. p.item), p.qty, SourceText(p), have > 0 and (", have %d"):format(have) or ""), p.unit and ns.Money(p.unit * p.qty) or "|cff9d9d9dunknown|r" })
             end
+            for _, line in ipairs(Pricing.StationLines(cost)) do table.insert(lines, line) end
             local planned = ns.UI and ns.UI.PlannedCrafts and ns.UI.PlannedCrafts(recipeID) or 0
             if planned > 0 then table.insert(lines, 1, { "In plan", planned .. " crafts" }) end
             if cooldown then

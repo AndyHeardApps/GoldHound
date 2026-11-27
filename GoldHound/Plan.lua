@@ -37,7 +37,20 @@ end
 -- Building
 -------------------------------------------------------------------------------
 local function Builder()
-  local b = { steps = {}, index = {}, stock = {} }
+  local b = { steps = {}, index = {}, stock = {}, stations = {} }
+
+  -- A recipe that needs a camp station (Alchemy Laboratory) needs one placed
+  -- by its crafter: one per crafter per plan, since a placement serves many crafts.
+  function b:Stations(recipe, crafter, depth)
+    for _, name in ipairs(recipe and recipe.requires or {}) do
+      local key = crafter .. "\0" .. name
+      if ns.Pricing.IsPaidStation(name) and not self.stations[key] then
+        self.stations[key] = true
+        local _, stationID = ns.Pricing.StationCost(name)
+        if stationID then self:Require(stationID, 1, crafter, depth + 1) end
+      end
+    end
+  end
 
   -- Remaining stock of an item per character, counted once.
   function b:Stock(itemID)
@@ -101,6 +114,7 @@ local function Builder()
         for _, reagent in ipairs(sub.reagents or {}) do
           self:Require(reagent[1], reagent[2] or 1, crafter, depth + 1)
         end
+        self:Stations(sub, crafter, depth)
         self:Step({ type = "craft", recipeID = ready.recipeID, itemID = itemID, name = sub.name, qty = 1, char = crafter, profID = sub.profID, prof = sub.prof, makes = makes })
         if crafter ~= who then
           self:Step({ type = "mail", itemID = itemID, name = name, qty = makes, char = crafter, to = who })
@@ -129,6 +143,7 @@ local function Builder()
         for _, reagent in ipairs(sub.reagents or {}) do
           self:Require(reagent[1], (reagent[2] or 1) * crafts, crafter, depth + 1)
         end
+        self:Stations(sub, crafter, depth)
         self:Step({ type = "craft", recipeID = detail, itemID = itemID, name = sub.name, qty = crafts, char = crafter, profID = sub.profID, prof = sub.prof, makes = qty })
         if crafter ~= who then
           self:Step({ type = "mail", itemID = itemID, name = name, qty = qty, char = crafter, to = who })
@@ -163,6 +178,7 @@ function Plan.Build()
       for _, reagent in ipairs(r.reagents or {}) do
         b:Require(reagent[1], (reagent[2] or 1) * remaining, crafter, 0)
       end
+      b:Stations(r, crafter, 0)
       b:Step({ type = "craft", recipeID = entry.recipeID, itemID = r.out, name = r.name, qty = remaining, char = crafter, profID = r.profID, prof = r.prof, final = true })
     end
     if r and crafter and r.out then

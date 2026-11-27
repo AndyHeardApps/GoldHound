@@ -255,6 +255,7 @@ local function Lines(c, skill)
     local have = c.held[p.item] or 0
     table.insert(lines, { ("  %s x%d (%s)%s"):format(mi and mi.name or ("item " .. p.item), p.qty, SourceText(p), have > 0 and (", have %d"):format(have) or ""), p.unit and ns.Money(p.unit * p.qty) or "|cff9d9d9dunknown|r" })
   end
+  for _, line in ipairs(ns.Pricing.StationLines(cost)) do table.insert(lines, line) end
   return lines
 end
 

@@ -156,6 +156,16 @@ after every craft); `/gh cooldowns` lists them. A recipe's cooldown length is
 learned from the game; Mooncloth (4 days) and the transmutes are recognised by
 name until then.
 
+## Crafting stations
+
+Some Forever recipes need a camp station placed nearby, such as the Alchemy
+Laboratory, which has to be bought or crafted. GoldHound reads which recipes
+need one from the profession window. One placement serves many crafts, so
+each craft is charged the station's price divided by **Crafts per station**
+(Settings, default 20); the tooltips show the share. The Plan tab adds one
+station for each character that crafts such a recipe. Stations with nothing
+to buy, like an Anvil or a Forge, cost nothing.
+
 ## Sales ledger and pending gold
 
 A sale is recorded in the Ledger as soon as GoldHound sees it, not only when

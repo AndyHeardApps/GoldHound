@@ -518,6 +518,51 @@ function Pricing.CraftCost(recipeID, depth, visited)
   return Pricing.RecipeCost(ns.db.recipes[recipeID], depth, visited)
 end
 
+-- Crafting stations: some recipes need something placed nearby (Forever's
+-- camp stations such as the Alchemy Laboratory), which has to be bought or
+-- crafted. One placement serves many crafts, so each craft carries the
+-- station's price divided by the "Crafts per station" setting. Stations
+-- without an item to price (an Anvil, a Forge) are free.
+local CAMP_STATIONS = {
+  ["Alchemy Laboratory"] = true, ["Fermenter"] = true, ["Mana Well"] = true, ["Anarchist's Workbench"] = true,
+}
+
+local function StationItem(name)
+  local id = ns.ItemIDByName(name)
+  if id then return id end
+  for _, r in pairs(ns.db.recipes or {}) do
+    if r.name == name and r.out then return r.out end
+  end
+  return nil
+end
+
+-- Price of a station by name: copper, item ID, source, detail; nil price
+-- when it cannot be priced.
+function Pricing.StationCost(name, depth, visited)
+  local id = StationItem(name)
+  if not id then return nil end
+  local unit, source, detail = Pricing.ReagentCost(id, depth or 0, visited, 1)
+  return unit, id, source, detail
+end
+
+-- Tooltip lines for the stations in a craft cost: { label, value } pairs.
+function Pricing.StationLines(cost)
+  local lines = {}
+  for _, s in ipairs(cost and cost.stations or {}) do
+    if s.price then
+      table.insert(lines, { ("  %s (station)"):format(s.name), ("%s, spread over %d crafts: %s each"):format(ns.Money(s.price), s.batch, ns.Money(s.share)) })
+    else
+      table.insert(lines, { ("  %s (station)"):format(s.name), "|cff9d9d9dprice unknown, not counted|r" })
+    end
+  end
+  return lines
+end
+
+-- True for a station that costs something to set up (or is known to).
+function Pricing.IsPaidStation(name)
+  return CAMP_STATIONS[name] or StationItem(name) ~= nil
+end
+
 -- Same as CraftCost, for any recipe record { reagents, qmin, qmax } (also the
 -- unlearned recipes, which are not in ns.db.recipes).
 function Pricing.RecipeCost(r, depth, visited)
@@ -534,8 +579,19 @@ function Pricing.RecipeCost(r, depth, visited)
     table.insert(parts, { item = itemID, qty = qty, unit = cost, source = source, detail = detail })
   end
   if not complete and total == 0 then return nil end
+  local stations
+  for _, name in ipairs(r.requires or {}) do
+    if Pricing.IsPaidStation(name) then
+      local batch = math.max(1, math.floor(ns.settings.stationCrafts or 20))
+      local price, id, source, detail = Pricing.StationCost(name, depth, visited)
+      local share = price and price / batch or nil
+      if share then total = total + share end
+      stations = stations or {}
+      table.insert(stations, { name = name, itemID = id, price = price, share = share, batch = batch, source = source, detail = detail })
+    end
+  end
   local avgOut = ((r.qmin or 1) + (r.qmax or r.qmin or 1)) / 2
-  return { total = total, perUnit = total / math.max(avgOut, 0.0001), complete = complete, reagents = parts, avgOut = avgOut }
+  return { total = total, perUnit = total / math.max(avgOut, 0.0001), complete = complete, reagents = parts, avgOut = avgOut, stations = stations }
 end
 
 -- Expected auction value of the materials from disenchanting one item.

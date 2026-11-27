@@ -17,6 +17,7 @@ ns.DEFAULTS = {
   scanSound = true,      -- play a sound when a full scan completes
   levelVendorOnly = false, -- levelling planner values products at vendor price only
   resetDiscount = 0.35,  -- cheap listings must be this far below the price history to reset
+  stationCrafts = 20,    -- crafts one placed crafting station (Alchemy Laboratory) is expected to serve
   maxSellDays = 7,       -- anything bought to resell must sell within this many days, counting cheaper stock ahead of it
   allowUnknownRate = false, -- suggest flips, resets and snipes for items whose sale rate is not known yet
   maxDecline = 0.03,     -- a reset is skipped when the price trend falls faster than this fraction per day

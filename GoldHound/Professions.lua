@@ -32,6 +32,19 @@ local function ReadReagents(schematic)
   return reagents, complete
 end
 
+-- What a recipe needs nearby besides its materials ("Alchemy Laboratory",
+-- "Anvil"), as a list of names, or nil.
+local function ReadRequirements(recipeID)
+  if not C_TradeSkillUI.GetRecipeRequirements then return nil end
+  local ok, list = pcall(C_TradeSkillUI.GetRecipeRequirements, recipeID)
+  if not ok or type(list) ~= "table" then return nil end
+  local names = {}
+  for _, req in ipairs(list) do
+    if type(req) == "table" and type(req.name) == "string" and req.name ~= "" then table.insert(names, req.name) end
+  end
+  return #names > 0 and names or nil
+end
+
 -- Unlearned recipes are kept apart from known ones (they must not count as
 -- crafts you can make), so recipe items on the auction house can be priced
 -- with their real materials.
@@ -46,6 +59,7 @@ local function RecordUnlearned(recipeID, info, profName)
     reagents = reagents, complete = complete, t = time(),
     -- Where it goes grey, for levelling plans that consider buying it.
     g = type(info.maxTrivialLevel) == "number" and info.maxTrivialLevel > 0 and info.maxTrivialLevel or nil,
+    requires = ReadRequirements(recipeID),
   }
   return true
 end
@@ -120,6 +134,7 @@ local function Capture(verbose)
         rec.qmax = schematic.quantityMax or rec.qmin
         rec.icon = schematic.icon or info.icon
         rec.reagents = reagents
+        rec.requires = ReadRequirements(recipeID)
         rec.complete = complete and #reagents > 0
         rec.enchant = (schematic.recipeType == RECIPE_ENCHANT) or info.isEnchantingRecipe or false
         rec.chars = rec.chars or {}
