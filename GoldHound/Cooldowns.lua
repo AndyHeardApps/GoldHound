@@ -1,8 +1,8 @@
 -- GoldHound: crafting cooldowns (Mooncloth, transmutes and the like).
--- A cooldown craft can be made once per cooldown per character, so it is not a
--- supply of its product: GoldHound prices such products at what they cost to
--- buy, suggests the craft only when a character has it ready, and leaves it
--- out of levelling plans.
+-- A cooldown craft can be made once per cooldown per character, so it is a
+-- limited supply of its product: GoldHound uses the craft while characters
+-- have it ready and buys the rest from the auction house, suggests the craft
+-- only when a character has it ready, and leaves it out of levelling plans.
 --
 -- Each character's next ready time is read from the profession window when it
 -- opens (and again after every craft). A recipe's cooldown length is the
@@ -101,6 +101,26 @@ function Cooldowns.ReadyFor(recipeID, charName)
   local at = charKey and DB()[charKey] and DB()[charKey][recipeID]
   if not at or at <= time() then return true end
   return false, at
+end
+
+-- The cheapest cooldown craft for an item that a character has ready:
+-- { recipeID, perUnit, avgOut, chars = { ready character names } }, or nil.
+function Cooldowns.ReadyCraft(itemID)
+  local best
+  for _, recipeID in ipairs(ns.Pricing.RecipesFor(itemID)) do
+    if Cooldowns.Is(recipeID) then
+      local state = Cooldowns.State(recipeID)
+      if state and state.ready > 0 then
+        local craft = ns.Pricing.CraftCost(recipeID)
+        if craft and craft.perUnit and (not best or craft.perUnit < best.perUnit) then
+          local names = {}
+          for _, c in ipairs(state.chars) do if c.ready then table.insert(names, c.name) end end
+          best = { recipeID = recipeID, perUnit = craft.perUnit, avgOut = craft.avgOut or 1, chars = names }
+        end
+      end
+    end
+  end
+  return best
 end
 
 -- "3d 4h", "5h 10m" or "12m".

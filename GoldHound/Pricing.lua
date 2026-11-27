@@ -476,8 +476,10 @@ end
 -- Returns cost per unit, source ("vendor", "ah", "craft"), and detail (recipe ID for crafts).
 -- `qty` is how many units are needed; the auction house leg averages the
 -- cheapest listings that cover it. A craft with a cooldown (Mooncloth, a
--- transmute) makes one per cooldown, so it is no supply: it is used only when
--- the item cannot be bought at all.
+-- transmute) is used only when characters with it ready can make all `qty`;
+-- otherwise the item is bought (the craft is the last resort when it cannot
+-- be bought at all). The Plan tab crafts what ready characters can and buys
+-- the rest.
 function Pricing.ReagentCost(itemID, depth, visited, qty)
   depth = depth or 0
   visited = visited or {}
@@ -493,7 +495,13 @@ function Pricing.ReagentCost(itemID, depth, visited, qty)
       local craft = Pricing.CraftCost(recipeID, depth + 1, visited)
       if craft and craft.perUnit then
         if ns.Cooldowns.Is(recipeID) then
-          if not limited or craft.perUnit < limited then limited, limitedID = craft.perUnit, recipeID end
+          local state = ns.Cooldowns.State(recipeID)
+          local canMake = state and state.ready * (craft.avgOut or 1) or 0
+          if canMake >= (qty or 1) and (not best or craft.perUnit < best) then
+            best, source, detail = craft.perUnit, "craft", recipeID
+          elseif not limited or craft.perUnit < limited then
+            limited, limitedID = craft.perUnit, recipeID
+          end
         elseif not best or craft.perUnit < best then
           best, source, detail = craft.perUnit, "craft", recipeID
         end

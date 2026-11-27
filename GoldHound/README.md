@@ -142,9 +142,10 @@ which records every recipe's real Favor price and reputation.
 Crafts with a cooldown (Mooncloth, transmutes) make one per character per
 cooldown, so GoldHound does not treat them as a supply:
 
-- Their products are priced at what they cost to buy, not at their material
-  cost, when pricing other crafts, restocks, plans and Commerce fills. The
-  craft is used only when the product cannot be bought at all.
+- When pricing other crafts, restocks, plans and Commerce fills, the craft is
+  used while characters have it ready (and it is cheaper than buying);
+  otherwise the product is bought from the auction house. The Plan tab has
+  each ready character make one and buys the rest.
 - The Crafting tab suggests a cooldown craft only while one of your
   characters has it ready, and its tooltip says who and when.
 - Plan steps for a cooldown craft wait until the character's cooldown is up.

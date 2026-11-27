@@ -88,7 +88,39 @@ local function Builder()
       end
     end
     if qty <= 0 then return end
-    local _, source, detail = ns.Pricing.ReagentCost(itemID)
+    local buyUnit, source, detail = ns.Pricing.ReagentCost(itemID, 0, nil, qty)
+    -- A cooldown craft (Mooncloth, a transmute) that characters have ready
+    -- makes what it can when that is cheaper than buying: one craft for each
+    -- ready character. Whatever is still needed is bought below.
+    local ready = ns.Cooldowns.ReadyCraft(itemID)
+    if ready and (source ~= "craft" or detail == ready.recipeID) and (source == "craft" or not buyUnit or ready.perUnit < buyUnit) then
+      local sub = ns.db.recipes[ready.recipeID]
+      for _, crafter in ipairs(ready.chars) do
+        if qty <= 0 then break end
+        local makes = math.min(qty, AvgOut(sub))
+        for _, reagent in ipairs(sub.reagents or {}) do
+          self:Require(reagent[1], reagent[2] or 1, crafter, depth + 1)
+        end
+        self:Step({ type = "craft", recipeID = ready.recipeID, itemID = itemID, name = sub.name, qty = 1, char = crafter, profID = sub.profID, prof = sub.prof, makes = makes })
+        if crafter ~= who then
+          self:Step({ type = "mail", itemID = itemID, name = name, qty = makes, char = crafter, to = who })
+        end
+        qty = qty - makes
+      end
+      if qty <= 0 then return end
+      -- The rest is bought: the ready crafts are used up. Only when it cannot
+      -- be bought at all is it crafted once a cooldown is up.
+      buyUnit, source, detail = ns.Pricing.ReagentCost(itemID, 0, nil, qty)
+      if source == "craft" and ns.Cooldowns.Is(detail) then
+        local ah = ns.Pricing.AcquireCost(ns.KeyFor(itemID, 0), qty)
+        local vendor = ns.Pricing.VendorBuy(itemID)
+        if vendor and (not ah or vendor < ah) then
+          buyUnit, source, detail = vendor, "vendor", nil
+        elseif ah then
+          buyUnit, source, detail = ah, "ah", nil
+        end
+      end
+    end
     if source == "craft" and detail then
       local sub = ns.db.recipes[detail]
       local crafter = sub and ns.Chars.WhoKnows(sub)
@@ -105,7 +137,7 @@ local function Builder()
       end
     end
     local buyer = ns.charName
-    local plannedUnit = select(1, ns.Pricing.ReagentCost(itemID, 0, nil, qty))
+    local plannedUnit = buyUnit
     if source == "vendor" then
       local meta = ns.db.vendorInfo[itemID]
       self:Step({ type = "buy_vendor", itemID = itemID, name = name, qty = qty, char = buyer, where = meta and meta.where or "any vendor that sells it" })
