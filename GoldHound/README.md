@@ -229,8 +229,10 @@ them, and colours are only known for characters that have opened the window.
 The **Buy recipes** button on the Levelling tab lists recipes on the auction
 house (from the last scan) that make the plan cheaper, or let it go further
 than the recipes you know. Each one is tried in the plan from the skill it is
-learned at; **Saves** is how much cheaper the whole plan gets after paying
-for the recipe. Recipes are picked one at a time, each counting the ones
+learned at. Each row shows what using it costs: the recipe, the materials
+for the crafts it is used for, what those crafts bring back, and the
+**Total**. **Saves** is how much cheaper the whole plan gets after paying for
+the recipe. Recipes are picked one at a time, each counting the ones
 above it, so the list works as a set. **Buy** buys the cheapest listing.
 
 Colours come from the profession window when it has shown the recipe (or

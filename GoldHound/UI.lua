@@ -181,13 +181,16 @@ local LEVEL_COLUMNS = {
 -- The Levelling tab's "Buy recipes" view: recipes on the auction house that
 -- make the plan cheaper.
 local LEVEL_RECIPE_COLUMNS = {
-  { label = "Recipe", width = 230, item = true, text = function(r) return r.link or r.name or "?" end, value = function(r) return r.name or "" end },
-  { label = "Learn", width = 46, align = "RIGHT", text = function(r) return tostring(r.learnAt or "?") end, value = function(r) return r.learnAt or 0 end },
-  { label = "Price", width = 80, align = "RIGHT", text = function(r) return Money(r.price) end, value = function(r) return r.price or 0 end },
-  { label = "Used for", width = 80, align = "RIGHT", text = function(r) return r.from and ("%d-%d"):format(r.from, r.to) or GREY .. "unused" .. R end, value = function(r) return r.from or 0 end },
-  { label = "Extra points", width = 80, align = "RIGHT", text = function(r) return (r.extraPoints or 0) > 0 and ("+" .. r.extraPoints) or "" end, value = function(r) return r.extraPoints or 0 end },
-  { label = "Saves", width = 90, align = "RIGHT", text = function(r) return ProfitText(r.saving) end, value = function(r) return r.saving or 0 end },
-  { label = "Colours", width = 80, text = function(r) return r.estimated and (GREY .. "estimated" .. R) or "seen" end, value = function(r) return r.estimated and 1 or 0 end },
+  { label = "Recipe", width = 196, item = true, text = function(r) return r.link or r.name or "?" end, value = function(r) return r.name or "" end },
+  { label = "Learn", width = 38, align = "RIGHT", text = function(r) return tostring(r.learnAt or "?") end, value = function(r) return r.learnAt or 0 end },
+  { label = "Used for", width = 66, align = "RIGHT", text = function(r) return r.from and ("%d-%d"):format(r.from, r.to) or GREY .. "unused" .. R end, value = function(r) return r.from or 0 end },
+  { label = "Crafts", width = 44, align = "RIGHT", text = function(r) return r.crafts and r.crafts > 0 and tostring(math.ceil(r.crafts - 0.001)) or "" end, value = function(r) return r.crafts or 0 end },
+  { label = "Recipe", width = 70, align = "RIGHT", text = function(r) return Money(r.price) end, value = function(r) return r.price or 0 end },
+  { label = "Materials", width = 74, align = "RIGHT", text = function(r) return Money(r.mats) end, value = function(r) return r.mats or 0 end },
+  { label = "Brings back", width = 72, align = "RIGHT", text = function(r) return Money(r.value) end, value = function(r) return r.value or 0 end },
+  { label = "Total", width = 74, align = "RIGHT", text = function(r) return NetText(r.total) end, value = function(r) return r.total or 0 end },
+  { label = "Saves", width = 74, align = "RIGHT", text = function(r) return ProfitText(r.saving) end, value = function(r) return r.saving or 0 end },
+  { label = "Colours", width = 62, text = function(r) return r.estimated and (GREY .. "est." .. R) or "seen" end, value = function(r) return r.estimated and 1 or 0 end },
   { label = "", width = 62, button = true },
 }
 
@@ -475,7 +478,7 @@ local TABS = {
       for _, line in ipairs(row.lines or {}) do tt:AddDoubleLine(line[1], line[2], 0.8, 0.8, 0.8, 1, 1, 1) end
       if row.recipeBuy then
         tt:AddLine(" ")
-        tt:AddLine("Saves is how much cheaper the whole plan gets with this recipe, after paying for it. Recipes are picked one at a time, each counting the ones above it. Buy buys the cheapest listing (at the auction house).", 0.8, 0.8, 0.8, true)
+        tt:AddLine("Total is the recipe plus the materials for the crafts it is used for, less what those crafts bring back. Saves is how much cheaper the whole plan gets with this recipe, after paying for it. Recipes are picked one at a time, each counting the ones above it. Buy buys the cheapest listing (at the auction house).", 0.8, 0.8, 0.8, true)
         return
       end
       if row.netTotal then tt:AddDoubleLine("Net for this step", NetText(row.netTotal), 0.8, 0.8, 0.8, 1, 1, 1) end

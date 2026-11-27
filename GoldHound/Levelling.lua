@@ -458,6 +458,22 @@ function L.RecipeBuys(charKey, prof, target)
     current = bestPlan
   end
   result.final, result.spent = current, spent
+  -- What each pick costs to use in the final plan: the points, crafts,
+  -- materials and product value of the steps it covers (a later pick can take
+  -- over some of an earlier one's points).
+  for _, pick in ipairs(result.picks) do
+    pick.from, pick.to, pick.points, pick.crafts, pick.mats, pick.value, pick.net = nil, nil, 0, 0, 0, 0, 0
+    for _, step in ipairs(current.steps) do
+      if step.c == pick.c then
+        pick.from = pick.from and math.min(pick.from, step.from) or step.from
+        pick.to = pick.to and math.max(pick.to, step.to) or step.to
+        pick.points = pick.points + (step.to - step.from)
+        pick.crafts = pick.crafts + step.crafts
+        pick.mats, pick.value, pick.net = pick.mats + (step.mats or 0), pick.value + (step.value or 0), pick.net + (step.net or 0)
+      end
+    end
+    pick.total = pick.c.price + pick.net
+  end
   return result
 end
 
@@ -470,8 +486,11 @@ function L.RecipeBuyRows(buys)
     local lines = {
       { "Teaches", c.r.name },
       { "Learned at", tostring(c.learnAt) },
-      { "Used for", pick.from and ("points %d to %d"):format(pick.from, pick.to) or "not used in the final plan" },
-      { "Recipe price", ns.Money(c.price) },
+      { "Used for", pick.from and ("%d points between %d and %d, about %d crafts"):format(pick.points, pick.from, pick.to, math.ceil(pick.crafts - 0.001)) or "not used in the final plan" },
+      { "Recipe", ns.Money(c.price) },
+      { "Materials for those crafts", ns.Money(pick.mats) },
+      { "Products bring back", ns.Money(pick.value) },
+      { "Total to use it", (pick.total < 0 and "profit " or "") .. ns.Money(math.abs(pick.total)) .. (pick.points > 0 and (" (%s a point)"):format(ns.Money(math.abs(pick.total) / pick.points)) or "") },
     }
     if pick.extraPoints > 0 then table.insert(lines, { "Lets you reach", ("%d more points than known recipes"):format(pick.extraPoints) }) end
     table.insert(lines, { "Saves", pick.saving >= 0 and ns.Money(pick.saving) or ("costs %s more"):format(ns.Money(-pick.saving)) })
@@ -484,6 +503,7 @@ function L.RecipeBuyRows(buys)
       cat = "recipe", recipeBuy = true, n = i, itemID = c.recipeItem, link = info and info.link or l.link, name = info and info.name or c.r.name,
       icon = info and info.icon or l.icon, learnAt = c.learnAt, price = c.price, from = pick.from, to = pick.to,
       saving = pick.saving, extraPoints = pick.extraPoints, estimated = c.estimated, lines = lines,
+      points = pick.points, crafts = pick.crafts, mats = pick.mats, value = pick.value, total = pick.total,
       action = { label = "Buy", fn = function() ns.Buy.Listing(l) end },
     })
   end
@@ -499,8 +519,9 @@ function L.RecipeBuySummary(buys, option)
     return ("%s: none of the %d recipes listed would make levelling cheaper."):format(who, buys.considered)
   end
   local base, final = buys.base, buys.final
-  local text = ("%s: buying %d recipe%s for %s changes the plan from %s %s to %s %s"):format(who, #buys.picks, #buys.picks == 1 and "" or "s",
-    ns.Money(buys.spent), base.net < 0 and "profit" or "cost", ns.Money(math.abs(base.net)), final.net < 0 and "profit" or "cost", ns.Money(math.abs(final.net)))
+  local text = ("%s: buying %d recipe%s for %s changes the plan from %s %s to %s %s (%s with the recipes)"):format(who, #buys.picks, #buys.picks == 1 and "" or "s",
+    ns.Money(buys.spent), base.net < 0 and "profit" or "cost", ns.Money(math.abs(base.net)), final.net < 0 and "profit" or "cost", ns.Money(math.abs(final.net)),
+    ns.Money(math.abs(final.net + buys.spent)))
   if Reached(final) > Reached(base) then text = text .. (", and reaches %d instead of %d"):format(Reached(final), Reached(base)) end
   return text .. "."
 end
