@@ -153,6 +153,35 @@ function Chart.New(parent, width, height)
   return c
 end
 
+-- Calls fn(delta) when the mouse wheel turns over the chart.
+function Chart.OnWheel(c, fn)
+  c.hover:EnableMouseWheel(true)
+  c.hover:SetScript("OnMouseWheel", function(_, delta) fn(delta) end)
+end
+
+-- Value of a sorted { t, v } series at time t, interpolated; nil outside it.
+local function ValueAt(points, t)
+  for i = 2, #points do
+    local p, q = points[i - 1], points[i]
+    if p[1] <= t and q[1] >= t then
+      if q[1] == p[1] then return q[2] end
+      return p[2] + (q[2] - p[2]) * (t - p[1]) / (q[1] - p[1])
+    end
+  end
+  return nil
+end
+
+-- The part of a series inside [from, to]: the points within it, plus
+-- interpolated points on the edges so lines run to the sides of the chart.
+local function Clip(points, from, to)
+  local inside = {}
+  for _, p in ipairs(points) do
+    if p[1] >= from and p[1] <= to then table.insert(inside, p) end
+  end
+  local left, right = ValueAt(points, from), ValueAt(points, to)
+  return inside, left and { from, left, true } or nil, right and { to, right, true } or nil
+end
+
 -- Gridlines, axis lines, money labels on the left and the given x labels.
 local function Axes(c, ymax, xLabels, format)
   local pw, ph = PlotSize(c)
@@ -194,8 +223,10 @@ end
 local function Nearest(points, t)
   local best, bestD
   for _, p in ipairs(points) do
+    if not p[3] then -- skip the interpolated edge points
     local d = math.abs(p[1] - t)
     if not best or d < bestD then best, bestD = p, d end
+    end
   end
   return best
 end
@@ -206,25 +237,38 @@ local Band -- defined with the band chart below; also fills areas under lines
 -- series: { { name, color = { r, g, b }, points = { { t, value }, ... } sorted by t,
 --            thickness = 2, fill = alpha (fills the area under the line) }, ... }
 -- Series are drawn in order, so put filled ones first.
--- opts: empty (text when nothing to draw), format (value -> text), extra(t, lines) adds tooltip lines.
+-- opts: empty (text when nothing to draw), format (value -> text), extra(t, lines) adds tooltip lines,
+-- from and to (show only that time window; the scale fits what is in it).
 function Chart.DrawLines(c, series, opts)
   Reset(c)
   opts = opts or {}
   local format = opts.format or Chart.ShortMoney
   local pw, ph = PlotSize(c)
+  local maxPoints = math.max(10, math.floor(pw / 3))
   local xmin, xmax, ymax = math.huge, -math.huge, 0
+  local any = false
   for _, s in ipairs(series) do
-    for _, p in ipairs(s.points) do
+    local pts, left, right = s.points, nil, nil
+    if opts.from then pts, left, right = Clip(s.points, opts.from, opts.to) end
+    pts = Downsample(pts, maxPoints)
+    local drawn = {}
+    if left then table.insert(drawn, left) end
+    for _, p in ipairs(pts) do table.insert(drawn, p) end
+    if right then table.insert(drawn, right) end
+    s.drawn = drawn
+    for _, p in ipairs(drawn) do
+      any = true
       if p[1] < xmin then xmin = p[1] end
       if p[1] > xmax then xmax = p[1] end
       if p[2] > ymax then ymax = p[2] end
     end
   end
-  if xmax == -math.huge then
-    c.empty:SetText(opts.empty or "No data yet.")
+  if not any then
+    c.empty:SetText(opts.from and #series > 0 and #series[1].points > 0 and "Nothing recorded in this period." or opts.empty or "No data yet.")
     return
   end
   c.empty:SetText("")
+  if opts.from then xmin, xmax = opts.from, opts.to end
   if xmax - xmin < 3600 then xmax = xmin + 3600 end
   ymax = NiceMax(ymax * 1.05)
   local function X(t) return PAD.left + (t - xmin) / (xmax - xmin) * pw end
@@ -237,13 +281,11 @@ function Chart.DrawLines(c, series, opts)
   end
   Axes(c, ymax, labels, format)
 
-  local maxPoints = math.max(10, math.floor(pw / 3))
   local lx = PAD.left + 10
   local ly = PAD.bottom + ph - 10
   for _, s in ipairs(series) do
     local r, g, b = s.color[1], s.color[2], s.color[3]
-    local pts = Downsample(s.points, maxPoints)
-    s.drawn = pts
+    local pts = s.drawn
     if s.fill and #pts > 1 then
       local area = {}
       for _, p in ipairs(pts) do table.insert(area, { t = p[1], v = p[2], z = 0 }) end

@@ -7,6 +7,7 @@ ns.UI = UI
 local ROW_HEIGHT, NUM_ROWS = 22, 18
 local WIDTH = 960
 local LIST_TOP = -118
+local DAY, WEEK = 86400, 7 * 86400
 local CHART_ROWS = 9   -- rows of the list given to the net worth chart on the Ledger tab
 local HEIGHT = -LIST_TOP + 22 + NUM_ROWS * ROW_HEIGHT + 40
 local GREY, GREEN, RED, R = "|cff9d9d9d", "|cff33ff33", "|cffff4444", "|r"
@@ -1187,6 +1188,29 @@ local function Build()
   frame.worth = ns.Chart.New(frame.list, WIDTH - 36, CHART_ROWS * ROW_HEIGHT - 4)
   frame.worth:SetPoint("TOPLEFT", frame.list, "TOPLEFT", 0, 22)
   frame.worth:Hide()
+  -- One week at a time: the arrows and the mouse wheel move through time.
+  local function WorthButton(text, tip, fn)
+    local b = CreateFrame("Button", nil, frame.worth, "UIPanelButtonTemplate")
+    b:SetSize(text == "Latest" and 56 or 26, 20)
+    b:SetText(text)
+    b:SetScript("OnClick", fn)
+    b:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:SetText(tip, 1, 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return b
+  end
+  frame.worthLatest = WorthButton("Latest", "Back to the latest week.", function() UI.ScrollWorth(nil) end)
+  frame.worthLatest:SetPoint("TOPRIGHT", frame.worth, "TOPRIGHT", -20, -4)
+  frame.worthNext = WorthButton(">", "A week later. The mouse wheel over the chart moves a day at a time.", function() UI.ScrollWorth(WEEK) end)
+  frame.worthNext:SetPoint("RIGHT", frame.worthLatest, "LEFT", -4, 0)
+  frame.worthRange = frame.worth:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  frame.worthRange:SetPoint("RIGHT", frame.worthNext, "LEFT", -6, 0)
+  frame.worthPrev = WorthButton("<", "A week earlier. The mouse wheel over the chart moves a day at a time.", function() UI.ScrollWorth(-WEEK) end)
+  frame.worthPrev:SetPoint("RIGHT", frame.worthRange, "LEFT", -6, 0)
+  ns.Chart.OnWheel(frame.worth, function(delta) UI.ScrollWorth(-delta * DAY) end)
 
   frame.slider = CreateFrame("Slider", nil, frame.list)
   frame.slider:SetOrientation("VERTICAL")
@@ -1675,9 +1699,40 @@ end
 -------------------------------------------------------------------------------
 -- Charts: net worth on the Ledger tab, and a price history popup per item.
 -------------------------------------------------------------------------------
+-- The net worth chart shows a week; worthEnd is the end of the week shown,
+-- nil for the latest.
+local worthEnd
+
+-- First and last sample times, or nil when there are none.
+local function WorthSpan()
+  local raw = ns.Worth.Points()
+  if #raw == 0 then return nil end
+  return raw[1].t, math.max(raw[#raw].t, time())
+end
+
+-- Moves the week shown by `by` seconds (nil: back to the latest).
+function UI.ScrollWorth(by)
+  local first, last = WorthSpan()
+  if not by or not first then
+    worthEnd = nil
+  else
+    local e = (worthEnd or last) + by
+    e = math.max(e, math.min(first + WEEK, last))
+    worthEnd = e < last and e or nil
+  end
+  UI.DrawWorth()
+end
+
 function UI.DrawWorth()
   if not frame or not frame.worth then return end
   local raw = ns.Worth.Points()
+  local first, last = WorthSpan()
+  local to = worthEnd or last or time()
+  local from = to - WEEK
+  frame.worthRange:SetText(("%s - %s"):format(date("%d %b", math.floor(from)), date("%d %b", math.floor(to))))
+  frame.worthPrev:SetEnabled(first ~= nil and from > first)
+  frame.worthNext:SetEnabled(worthEnd ~= nil)
+  frame.worthLatest:SetEnabled(worthEnd ~= nil)
   local gold, assets, total = {}, {}, {}
   for _, p in ipairs(raw) do
     table.insert(gold, { p.t, p.g or 0 })
@@ -1690,6 +1745,7 @@ function UI.DrawWorth()
     { name = "Assets (inventory + auctions at market value)", color = { 0.35, 0.65, 1 }, points = assets, thickness = 1 },
   }, {
     empty = "Net worth is sampled as you play: gold across your characters, plus bags, bank, mail and auctions at market value.",
+    from = from, to = to,
     extra = function(t, lines)
       local best
       for _, p in ipairs(raw) do
