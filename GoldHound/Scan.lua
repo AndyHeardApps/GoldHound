@@ -547,12 +547,19 @@ local function InferSales(done)
       end
     end
     -- The previous listings, as parallel arrays: "count:buyout", band, kept.
-    local ocb, oband, okept, n, observedHours = {}, {}, {}, 0, 0
+    -- A vanished listing only counts as sold when it could not have expired
+    -- in the time between scans, so time is only "observed" for listings
+    -- where that holds: listingHours adds it up per listing (a rate per
+    -- listing), wallHours is the real time over which sales could be seen.
+    local ocb, oband, okept, n, listingHours, wallHours = {}, {}, {}, 0, 0, 0
     for cs, bs, bandText in packed:gmatch("(%d+):(%d+):(%d+)") do
       local band = tonumber(bandText)
       n = n + 1
       ocb[n], oband[n] = cs .. ":" .. bs, band
-      observedHours = observedHours + math.min(elapsed, bandMin[band] or 0) / 3600
+      if elapsed < (bandMin[band] or 0) then
+        listingHours = listingHours + elapsed / 3600
+        wallHours = elapsed / 3600
+      end
     end
     -- Exact matches first, then listings that aged into a lower band.
     for i = 1, n do
@@ -596,14 +603,18 @@ local function InferSales(done)
         end
       end
     end
-    if observedHours > 0 then
-      local s = sales[key] or { u = 0, hrs = 0 }
+    if wallHours > 0 then
+      local s = sales[key] or { u = 0, hrs = 0, w = 0 }
+      -- Records from before wall time was kept: hrs counted every listing's
+      -- hours, so estimate the real hours from the number of listings.
+      if not s.w then s.w = (s.hrs or 0) / math.max(1, n) end
       s.u = (s.u or 0) + soldUnits
-      s.hrs = (s.hrs or 0) + observedHours
+      s.hrs = (s.hrs or 0) + listingHours
+      s.w = s.w + wallHours
       s.t = now
-      if s.hrs > 24 * 14 then -- decay so the rate tracks the current market
-        local f = (24 * 14) / s.hrs
-        s.u, s.hrs = s.u * f, s.hrs * f
+      if s.w > 24 * 14 then -- decay so the rate tracks the last two weeks of the market
+        local f = (24 * 14) / s.w
+        s.u, s.hrs, s.w = s.u * f, s.hrs * f, s.w * f
       end
       if dearest then ns.Pricing.RecordSalePrice(s, dearest, soldUnits, now) end
       sales[key] = s

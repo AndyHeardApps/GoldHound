@@ -260,8 +260,12 @@ The game never reports how fast items sell, so GoldHound infers it:
    time-left band, a bid-only auction (it cannot be bought early), or a
    listing priced above a cheaper one from the last scan that is still up
    (buyers take the cheapest first, so that one was cancelled, usually to
-   undercut). Rates become available after about 12 hours of observation and
-   improve with every scan.
+   undercut). The rate is units sold across the whole market per day of
+   observed time, where time only counts between scans close enough together
+   for a sale to be told apart from an expiry, and it tracks the last two
+   weeks. Rates become available after about 12 hours of observation and
+   improve with every scan; until then the sales recorded in recent scans
+   give a rough rate.
 2. Your own mailbox invoices give an exact rate for things you sell.
 
 Until there is enough data a suggestion says "unknown" rather than guessing.

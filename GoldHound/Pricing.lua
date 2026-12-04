@@ -260,10 +260,40 @@ end
 -------------------------------------------------------------------------------
 local MIN_OBSERVED_HOURS = 12
 
+-- Units sold across the whole market per day of observed time. s.w is the
+-- real time observed; records from before it was kept have only s.hrs, the
+-- sum of every listing's observed hours, which is converted with the number
+-- of listings now up.
 function Pricing.SaleRate(key)
   local s = ns.realm and ns.realm.sales[key]
-  if not s or (s.hrs or 0) < MIN_OBSERVED_HOURS then return nil end
-  return (s.u or 0) / s.hrs * 24, s.hrs
+  if not s then return nil end
+  local hours = s.w
+  if not hours then
+    local p = ns.realm.prices and ns.realm.prices[key]
+    hours = (s.hrs or 0) / math.max(1, p and p.n or 1)
+  end
+  if hours < MIN_OBSERVED_HOURS then return Pricing.RecordedRate(s) end
+  return (s.u or 0) / hours * 24, hours
+end
+
+-- Fallback while too little time has been observed: units in the recorded
+-- sales of the last two weeks, over the time those records span. Each scan
+-- that saw sales keeps a record (up to SALE_RECORDS), so this undercounts
+-- sales made while you were not scanning.
+function Pricing.RecordedRate(s)
+  local p = s and s.p
+  if not p or #p < 3 then return nil end
+  local now, window = time(), 14 * 86400
+  local units, oldest, n = 0, now, 0
+  for _, r in ipairs(p) do
+    if now - (r.t or 0) < window then
+      units, n = units + (r.c or 0), n + 1
+      if r.t < oldest then oldest = r.t end
+    end
+  end
+  if n < 3 then return nil end
+  local span = #p >= 20 and math.max(now - oldest, 86400) or window
+  return units / (span / 86400), span / 3600
 end
 
 function Pricing.OwnSaleRate(itemID)
